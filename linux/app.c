@@ -20,7 +20,9 @@
 #include "list_dialog.h"
 #include "list_download.h"
 #include "log.h"
+#include "place_view.h"
 #include "player.h"
+#include "tilenet.h"
 #include "track_info.h"
 #include "ui.h"
 
@@ -34,7 +36,8 @@ enum {
     CMD_ADD, CMD_RELOAD, CMD_OPEN_FOLDER, CMD_REPORT, CMD_WEBSITE, CMD_DOWNLOAD,
     CMD_TOOLBAR, CMD_STATUSBAR, CMD_SMOOTH, CMD_SCALE_AUTO, CMD_ZOOM_IN, CMD_ZOOM_OUT,
     CMD_CASCADE, CMD_TILE, CMD_SHOW_STATIONS, CMD_SHOW_PLAYER, CMD_GALLERY, CMD_ABOUT,
-    CMD_SHOW_GLOBE, CMD_AUTO_TUNE, CMD_GLOBE_FILL,
+    CMD_SHOW_GLOBE, CMD_AUTO_TUNE, CMD_GLOBE_FILL, CMD_MAP_LINES, CMD_MAP_NAMES,
+    CMD_HOLD, CMD_LOCATE, CMD_SHOW_PLACE, CMD_STICK, CMD_START_MAX, CMD_SETTINGS,
     CMD_LOOK_FIRST, /* CMD_LOOK_FIRST + a look_setting */
     CMD_LOOK_LAST = CMD_LOOK_FIRST + LOOK_SET_COUNT - 1,
     CMD_SCALE_FIRST /* CMD_SCALE_FIRST + i is SCALES[i]; keep last */
@@ -57,6 +60,7 @@ static struct {
 
     player_status st;
     int playing_si;        /* library station playing, or -1 */
+    int hold;              /* keep it while browsing the globe */
     char playing_name[512];
     char playing_place[300];
     char playing_url[512];
@@ -66,12 +70,14 @@ static struct {
     int recent_dirty;
     uint64_t recent_due;
 
-    ui_window *w_stations, *w_player, *w_gallery, *w_about, *w_globe;
+    ui_window *w_stations, *w_player, *w_gallery, *w_about, *w_globe, *w_settings;
 
     SDL_Cursor *cursors[SDL_SYSTEM_CURSOR_COUNT];
     SDL_SystemCursor cursor_now;
     int text_input_on;
-    int placed;
+    uint64_t first_frame;
+    int stick_windows;     /* windows keep to their sides when the app is resized */
+    int start_maximized;
     char os_title[600];
 } A;
 
@@ -89,6 +95,8 @@ static void load_settings(void)
         A.scale_setting = 100;
     A.show_toolbar = config_get_int(c, "ui", "toolbar", 1, 0, 1);
     A.show_status = config_get_int(c, "ui", "status_bar", 1, 0, 1);
+    A.stick_windows = config_get_int(c, "ui", "stick_windows", 1, 0, 1);
+    A.start_maximized = config_get_int(c, "ui", "start_maximized", 1, 0, 1);
     A.volume = config_get_int(c, "player", "volume", 80, 0, 100);
     font_set_smooth(config_get_int(c, "ui", "smooth_fonts", 0, 0, 1));
     theme_set(theme_setting_from_name(config_get(c, "ui", "look")));
@@ -100,6 +108,8 @@ static void save_settings(void)
     config_set_int(c, "ui", "scale", A.scale_setting);
     config_set_int(c, "ui", "toolbar", A.show_toolbar);
     config_set_int(c, "ui", "status_bar", A.show_status);
+    config_set_int(c, "ui", "stick_windows", A.stick_windows);
+    config_set_int(c, "ui", "start_maximized", A.start_maximized);
     config_set_int(c, "ui", "smooth_fonts", font_smooth());
     config_set(c, "ui", "look", theme_setting_name(theme_setting()));
     config_set_int(c, "player", "volume", A.volume);
@@ -178,6 +188,48 @@ static int playing_station(void)
     return A.playing_si;
 }
 
+/* Something is on, or trying to be. */
+static int player_active(void)
+{
+    return A.playing_name[0] && A.st.state != PLAYER_IDLE && A.st.state != PLAYER_STOPPING &&
+           A.st.state != PLAYER_ERROR;
+}
+
+static int station_held(void)
+{
+    return A.hold;
+}
+
+/* Holding: the globe no longer changes the station; picking one from a
+ * list still does, and that one is then held. Stop lets go. A station that
+ * fails stays held, so browsing doesn't start another by surprise. */
+static void toggle_hold(void)
+{
+    if (!A.hold && !player_active())
+        return;
+    A.hold = !A.hold;
+    status(A.hold ? "Holding this station: browse the globe, and pick from a list to change it"
+                  : "No longer holding the station");
+}
+
+static void stop_playing(void)
+{
+    A.hold = 0;
+    player_stop();
+}
+
+/* Random Place: with a station held, only shows what is there. */
+static void visit_station(int si)
+{
+    int pl = A.d.lib.stations.items[si].place;
+    if (!A.hold) {
+        play_from_list(si);
+    } else if (pl >= 0) {
+        globeview_focus_place(pl);
+        placeview_show(pl);
+    }
+}
+
 static void reload_library(void)
 {
     char url[512];
@@ -186,6 +238,7 @@ static void reload_library(void)
     /* Station indices changed: find the playing one again. */
     A.playing_si = url[0] ? library_find_url(&A.d.lib, url) : -1;
     libview_library_changed();
+    placeview_library_changed();
     globeview_library_changed();
     {
         char msg[200];
@@ -224,7 +277,8 @@ static int station_website(int si, char *url, size_t n)
     if (si >= 0 && si < A.d.lib.stations.count &&
         notes_web(A.d.lib.stations.items[si].notes, url, n))
         return 1;
-    if (si >= 0 && si == A.playing_si && A.st.icy_url[0]) {
+    /* (both are -1 for an address that isn't in the station list) */
+    if (si == A.playing_si && A.st.icy_url[0]) {
         snprintf(url, n, "%s", A.st.icy_url);
         return 1;
     }
@@ -243,6 +297,16 @@ static void open_website(const char *url)
     }
 }
 
+
+static int website_hook(int si, int open)
+{
+    char web[512];
+    if (!station_website(si, web, sizeof(web)))
+        return 0;
+    if (open)
+        open_website(web);
+    return 1;
+}
 
 static void player_window(ui_window *w, rect c, void *ud)
 {
@@ -274,38 +338,19 @@ static void player_window(ui_window *w, rect c, void *ud)
         draw_text_fit(x + 20, y + 10, wide - 20, UI_FONT, 0, UI_TEXT, A.playing_place);
         y += 18;
     }
-    /* The song, then the artist with the station's website on the right. */
+    /* The song, then the artist. */
     draw_text_fit(x, y + 10, wide, UI_FONT, st->song[0] ? 1 : 0, UI_TEXT,
                   st->song[0] ? st->song : (st->icy_name[0] ? st->icy_name : " "));
     y += 18;
-    {
-        char web[512];
-        int lw = 0;
-        if (station_website(A.playing_si, web, sizeof(web))) {
-            static const char label[] = "Website";
-            unsigned col = UI_FLAT ? UI_PAL.accent : COL(0, 0, 0xFF);
-            int hot;
-            lw = draw_text_width(UI_FONT, 0, label);
-            hot = ui_hover(x + wide - lw, y, lw, 16);
-            draw_text(x + wide - lw, y + 10, UI_FONT, 0, col, label);
-            if (hot) {
-                draw_rect(x + wide - lw, y + 12, lw, 1, col);
-                UI.cursor = SDL_SYSTEM_CURSOR_POINTER;
-                ui_tooltip(ui_id("np_web"), web);
-                if (UI.pressed[0])
-                    open_website(web);
-            }
-            lw += 8;
-        }
-        if (st->artist[0])
-            draw_text_fit(x, y + 10, wide - lw, UI_FONT, 0, UI_GRAYTEXT, st->artist);
-    }
+    if (st->artist[0])
+        draw_text_fit(x, y + 10, wide, UI_FONT, 0, UI_GRAYTEXT, st->artist);
     y += 18;
     if (st->state == PLAYER_ERROR) {
         ui_text_wrap(x, y, wide, COL(0x80, 0, 0), st->error);
         y += 36;
     } else {
-        ui_label(x, y, state_text(st));
+        snprintf(line, sizeof(line), "%s%s", state_text(st), A.hold ? " (held)" : "");
+        ui_label(x, y, line);
         if (st->bitrate_kbps || st->codec[0]) {
             /* "HE-AAC, 64 kbps"; without a bitrate, "Opus, 48000 Hz". */
             if (st->bitrate_kbps)
@@ -325,7 +370,7 @@ static void player_window(ui_window *w, rect c, void *ud)
         play_address();
     if (ui_button_ex(ui_id("Stop"), "&Stop", x + 81, y, 75, UI_BUTTON_H, 0,
                      st->state == PLAYER_IDLE || st->state == PLAYER_ERROR))
-        player_stop();
+        stop_playing();
     ui_icon(A.muted ? ICON_SPEAKER_MUTE : ICON_SPEAKER, x + 166, y + 3, 0);
     if (ui_hover(x + 166, y + 3, 16, 16) && UI.pressed[0]) {
         A.muted = !A.muted;
@@ -335,6 +380,28 @@ static void player_window(ui_window *w, rect c, void *ud)
         A.volume = vol;
         A.muted = 0;
         player_set_volume(vol);
+    }
+    y += 29;
+    {
+        /* What to do with the station, a third of the width each. */
+        char web[512];
+        int bw = (wide - 12) / 3, has_web = station_website(A.playing_si, web, sizeof(web));
+        int located = A.playing_si >= 0 && A.d.lib.stations.items[A.playing_si].place >= 0;
+        if (ui_button_ex(ui_id("np_hold"), A.hold ? "Let Go" : "Hold", x, y, bw, UI_BUTTON_H, 0,
+                         !A.hold && !player_active()))
+            toggle_hold();
+        if (ui_hover(x, y, bw, UI_BUTTON_H))
+            ui_tooltip(ui_id("np_hold"), A.hold ? "Let the globe change the station again (Ctrl+H)"
+                                                : "Keep this station on while you browse others "
+                                                  "(Ctrl+H)");
+        if (ui_button_ex(ui_id("np_show"), "Show on Globe", x + bw + 6, y, bw, UI_BUTTON_H, 0,
+                         !located))
+            command(CMD_LOCATE);
+        if (ui_button_ex(ui_id("np_web"), "Website", x + 2 * (bw + 6), y, bw, UI_BUTTON_H, 0,
+                         !has_web))
+            open_website(web);
+        if (ui_hover(x + 2 * (bw + 6), y, bw, UI_BUTTON_H))
+            ui_tooltip(ui_id("np_web"), has_web ? web : "No website known for this station");
     }
     y += 32;
     ui_label(x, y + 4, "Address:");
@@ -370,14 +437,125 @@ static void about_window(ui_window *w, rect c, void *ud)
                  "Licensed under the GNU GPL v3. The interface art is Ensō Radio's own, in "
                  "the style of Windows 9x; no Microsoft artwork, fonts or sounds are used. "
                  "Text in Liberation Sans and Noto (SIL Open Font License). The bundled "
-                 "station list comes from Radio Browser, with town names from GeoNames "
-                 "(CC BY 4.0). Globe imagery: NASA Blue Marble: Next Generation (Reto "
-                 "Stöckli, NASA Earth Observatory).");
+                 "station list comes from Radio Browser, with town names there and on the "
+                 "globe from GeoNames (CC BY 4.0). Globe imagery: NASA Blue Marble: Next "
+                 "Generation (Reto Stöckli, NASA Earth Observatory). Close-up imagery, when "
+                 "downloaded: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH "
+                 "(Contains modified Copernicus Sentinel data 2016 & 2017), CC BY 4.0, through "
+                 "EOX::Maps, https://maps.eox.at. Map lines and country "
+                 "names: Natural Earth.");
     draw_rect(c.x + 10, c.y + c.h - 44, c.w - 20, 1, UI_SHADOW);
     draw_rect(c.x + 10, c.y + c.h - 43, c.w - 20, 1, UI_HILIGHT);
     if (ui_button_ex(ui_id("OK"), "OK", c.x + c.w - 85, c.y + c.h - 33, 75, UI_BUTTON_H, 1, 0) ||
         (UI.scope_has_focus && UI.key == SDLK_ESCAPE))
         ui_window_close(w);
+}
+
+/* ---- Settings ---- */
+
+/* A setting kept elsewhere, as a check box. */
+static void check_command(const char *label, int x, int y, int on, int cmd)
+{
+    if (ui_checkbox(label, x, y, &on))
+        command(cmd);
+}
+
+static void settings_globe(rect r)
+{
+    static const char *const sizes[] = { "250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "10 GB" };
+    static const int mbs[] = { 250, 500, 1024, 2048, 5120, 10240 };
+    int x = r.x + 10, y = r.y + 12, w = r.w - 20, i, sel = 2, on = globeview_online();
+    long long kept = tilenet_kept_bytes();
+    char line[100];
+
+    ui_group("Sharper images", x, y, w, 164);
+    if (ui_checkbox("&Download sharper satellite images when zoomed in", x + 12, y + 20, &on))
+        globeview_set_online(on);
+    ui_text_wrap(x + 30, y + 42, w - 42, UI_GRAYTEXT,
+                 "About 10 m a pixel, from EOX (maps.eox.at). Its server sees your IP address "
+                 "and which areas you look at. Images are kept on this computer, so places "
+                 "you've seen stay sharp offline while this is on.");
+    for (i = 0; i < 6; i++)
+        if (globeview_keep_mb() >= mbs[i])
+            sel = i;
+    ui_label(x + 12, y + 108, "Keep at most:");
+    if (ui_combo(ui_id("set_mb"), sizes, 6, &sel, x + 100, y + 104, 90))
+        globeview_set_keep_mb(mbs[sel]);
+    if (kept < 0)
+        snprintf(line, sizeof(line), "Kept now: ...");
+    else
+        snprintf(line, sizeof(line), "Kept now: %.1f MB", kept / 1048576.0);
+    ui_label(x + 12, y + 136, line);
+    if (ui_button_ex(ui_id("set_clear"), "Delete Images", x + w - 112, y + 131, 100, UI_BUTTON_H, 0,
+                     kept <= 0))
+        tilenet_clear();
+
+    y += 176;
+    ui_group("On the globe", x, y, w, 88);
+    check_command("Map &lines: coasts, borders, lakes and rivers", x + 12, y + 20,
+                  globeview_lines(), CMD_MAP_LINES);
+    check_command("Place &names", x + 12, y + 42, globeview_names(), CMD_MAP_NAMES);
+    check_command("&Play the place under the crosshair", x + 12, y + 64, globeview_auto_tune(),
+                  CMD_AUTO_TUNE);
+}
+
+static void settings_appearance(rect r)
+{
+    static const char *const looks[] = { "Classic", "System", "Breeze (KDE)", "Adwaita (GNOME)" };
+    static const look_setting look_of[] = { LOOK_SET_CLASSIC, LOOK_SET_SYSTEM, LOOK_SET_BREEZE,
+                                            LOOK_SET_ADWAITA };
+    static const char *const sizes[] = { "Automatic", "100%", "125%", "150%", "175%", "200%",
+                                         "250%", "300%" };
+    int x = r.x + 10, y = r.y + 12, w = r.w - 20, i, sel = 0;
+
+    ui_group("Look", x, y, w, 104);
+    for (i = 0; i < 4; i++)
+        if (look_of[i] == theme_setting())
+            sel = i;
+    ui_label(x + 12, y + 24, "Look:");
+    if (ui_combo(ui_id("set_look"), looks, 4, &sel, x + 110, y + 20, 140))
+        theme_set(look_of[sel]);
+    for (i = 0, sel = 0; i < N_SCALES; i++)
+        if (SCALES[i] == A.scale_setting)
+            sel = i + 1;
+    ui_label(x + 12, y + 52, "Interface size:");
+    if (ui_combo(ui_id("set_size"), sizes, N_SCALES + 1, &sel, x + 110, y + 48, 140))
+        A.scale_setting = sel ? SCALES[sel - 1] : 0;
+    check_command("S&mooth screen fonts", x + 12, y + 78, font_smooth(), CMD_SMOOTH);
+
+    y += 116;
+    ui_group("Windows", x, y, w, 132);
+    ui_checkbox("Open &maximised", x + 12, y + 20, &A.start_maximized);
+    ui_checkbox("Windows inside stick to their &sides when the app is resized", x + 12, y + 42,
+                &A.stick_windows);
+    check_command("&Globe fills the window", x + 12, y + 64, A.w_globe->maximized, CMD_GLOBE_FILL);
+    ui_checkbox("&Toolbar", x + 12, y + 86, &A.show_toolbar);
+    ui_checkbox("Status &bar", x + 12, y + 108, &A.show_status);
+}
+
+/* Everything takes effect at once; it is saved on closing. */
+static void settings_window(ui_window *w, rect c, void *ud)
+{
+    static const char *const tabs[] = { "Globe", "Appearance" };
+    static int tab;
+    rect body = ui_tabs(ui_id("set_tabs"), tabs, 2, &tab, c.x + 6, c.y + 6, c.w - 12, c.h - 48);
+    (void)ud;
+    if (tab == 0)
+        settings_globe(body);
+    else
+        settings_appearance(body);
+    if (ui_button_ex(ui_id("set_close"), "Close", c.x + c.w - 85, c.y + c.h - 33, 75, UI_BUTTON_H,
+                     1, 0) ||
+        (UI.scope_has_focus && UI.key == SDLK_ESCAPE))
+        w->close_requested = 1;
+    if (w->close_requested) {
+        w->close_requested = 0;
+        ui_window_close(w);
+        if (!globeview_online())
+            globeview_set_online(0); /* seen and left off: no more hint on the globe */
+        globeview_save_settings();
+        save_settings();
+    }
 }
 
 /* ---- menus ---- */
@@ -387,6 +565,8 @@ static ui_menu_item file_items[] = {
     { "&Reload Station Files", "F5", CMD_RELOAD, 0, NULL },
     { "&Download Station List...", NULL, CMD_DOWNLOAD, 0, NULL },
     { "&Open Data Folder", NULL, CMD_OPEN_FOLDER, 0, NULL },
+    { NULL, NULL, 0, MI_SEPARATOR, NULL },
+    { "&Settings...", "Ctrl+,", CMD_SETTINGS, 0, NULL },
     { NULL, NULL, 0, MI_SEPARATOR, NULL },
     { "E&xit", "Alt+F4", CMD_EXIT, 0, NULL },
 };
@@ -398,6 +578,9 @@ static ui_menu_item station_items[] = {
     { "P&lace This Station...", NULL, CMD_PLACE, 0, NULL },
     { "P&roperties", "Alt+Enter", CMD_PROPS, 0, NULL },
     { "Open &Website", NULL, CMD_WEBSITE, 0, NULL },
+    { NULL, NULL, 0, MI_SEPARATOR, NULL },
+    { "&Hold Playing Station", "Ctrl+H", CMD_HOLD, 0, NULL },
+    { "Show Playing Station on &Globe", "Ctrl+B", CMD_LOCATE, 0, NULL },
     { NULL, NULL, 0, MI_SEPARATOR, NULL },
     { "&Find...", "Ctrl+F", CMD_FIND, 0, NULL },
     { "Random Pla&ce", "Ctrl+R", CMD_RANDOM, 0, NULL },
@@ -436,16 +619,21 @@ static ui_menu_item view_items[] = {
     { NULL, NULL, 0, MI_SEPARATOR, NULL },
     { "&Play Place Under Crosshair", NULL, CMD_AUTO_TUNE, 0, NULL },
     { "&Globe Fills Window", NULL, CMD_GLOBE_FILL, 0, NULL },
+    { "Map L&ines", NULL, CMD_MAP_LINES, 0, NULL },
+    { "Place &Names", NULL, CMD_MAP_NAMES, 0, NULL },
     { NULL, NULL, 0, MI_SEPARATOR, NULL },
     { "&Load Report...", NULL, CMD_REPORT, 0, NULL },
 };
 static ui_menu_item window_items[] = {
     { "&Cascade", NULL, CMD_CASCADE, 0, NULL },
     { "&Tile", NULL, CMD_TILE, 0, NULL },
+    { "&Stick to Sides", NULL, CMD_STICK, 0, NULL },
+    { "&Open Maximised", NULL, CMD_START_MAX, 0, NULL },
     { NULL, NULL, 0, MI_SEPARATOR, NULL },
     { "&1 Globe", NULL, CMD_SHOW_GLOBE, 0, NULL },
     { "&2 Stations", NULL, CMD_SHOW_STATIONS, 0, NULL },
     { "&3 Now Playing", NULL, CMD_SHOW_PLAYER, 0, NULL },
+    { "&4 Stations Here", NULL, CMD_SHOW_PLACE, 0, NULL },
 };
 static ui_menu_item help_items[] = {
     { "&Control Gallery", NULL, CMD_GALLERY, 0, NULL },
@@ -453,7 +641,7 @@ static ui_menu_item help_items[] = {
     { "&About Ensō Radio", NULL, CMD_ABOUT, 0, NULL },
 };
 static ui_menu menus[] = {
-    { file_items, 6 }, { station_items, 10 }, { view_items, 11 }, { window_items, 6 },
+    { file_items, 8 }, { station_items, 13 }, { view_items, 13 }, { window_items, 9 },
     { help_items, 3 },
 };
 static const char *menu_labels[] = { "&File", "&Station", "&View", "&Window", "&Help" };
@@ -483,6 +671,10 @@ static void update_menu_checks(void)
         char web[512];
         station_items[6].flags = station_website(cur, web, sizeof(web)) ? 0 : MI_DISABLED;
     }
+    set_item_flags(&menus[1], CMD_HOLD, A.hold ? MI_CHECKED : player_active() ? 0 : MI_DISABLED);
+    set_item_flags(&menus[1], CMD_LOCATE,
+                   A.playing_si >= 0 && A.d.lib.stations.items[A.playing_si].place >= 0
+                       ? 0 : MI_DISABLED);
     view_items[0].flags = A.show_toolbar ? MI_CHECKED : 0;
     view_items[1].flags = A.show_status ? MI_CHECKED : 0;
     view_items[4].flags = font_smooth() ? MI_CHECKED : 0;
@@ -495,13 +687,18 @@ static void update_menu_checks(void)
             size_items[2 + i].flags |= MI_CHECKED;
     set_item_flags(&menus[2], CMD_AUTO_TUNE, globeview_auto_tune() ? MI_CHECKED : 0);
     set_item_flags(&menus[2], CMD_GLOBE_FILL, A.w_globe->maximized ? MI_CHECKED : 0);
+    set_item_flags(&menus[2], CMD_MAP_LINES, globeview_lines() ? MI_CHECKED : 0);
+    set_item_flags(&menus[2], CMD_MAP_NAMES, globeview_names() ? MI_CHECKED : 0);
     for (i = 0; i < look_menu.n; i++)
         if (look_items[i].command)
             look_items[i].flags = MI_RADIO | (look_items[i].command - CMD_LOOK_FIRST ==
                                                       (int)theme_setting() ? MI_CHECKED : 0);
-    window_items[3].flags = A.w_globe->open ? MI_CHECKED : 0;
-    window_items[4].flags = A.w_stations->open ? MI_CHECKED : 0;
-    window_items[5].flags = A.w_player->open ? MI_CHECKED : 0;
+    set_item_flags(&menus[3], CMD_STICK, A.stick_windows ? MI_CHECKED : 0);
+    set_item_flags(&menus[3], CMD_START_MAX, A.start_maximized ? MI_CHECKED : 0);
+    set_item_flags(&menus[3], CMD_SHOW_GLOBE, A.w_globe->open ? MI_CHECKED : 0);
+    set_item_flags(&menus[3], CMD_SHOW_STATIONS, A.w_stations->open ? MI_CHECKED : 0);
+    set_item_flags(&menus[3], CMD_SHOW_PLAYER, A.w_player->open ? MI_CHECKED : 0);
+    set_item_flags(&menus[3], CMD_SHOW_PLACE, placeview_window->open ? MI_CHECKED : 0);
 }
 
 static void show_dialog(ui_window *w)
@@ -522,7 +719,15 @@ static void command(int cmd)
             play_address();
         break;
     }
-    case CMD_STOP: player_stop(); break;
+    case CMD_STOP: stop_playing(); break;
+    case CMD_HOLD: toggle_hold(); break;
+    case CMD_LOCATE:
+        if (A.playing_si >= 0 && A.d.lib.stations.items[A.playing_si].place >= 0) {
+            A.w_globe->minimized = 0;
+            globeview_focus_place(A.d.lib.stations.items[A.playing_si].place);
+        }
+        break;
+    case CMD_SHOW_PLACE: globeview_list_place(); break;
     case CMD_EXIT: A.quit = 1; break;
     case CMD_FAV: libview_toggle_favourite(libview_current()); break;
     case CMD_PROPS: libview_properties(libview_current()); break;
@@ -573,11 +778,16 @@ static void command(int cmd)
     }
     case CMD_CASCADE: ui_cascade(); break;
     case CMD_TILE: ui_tile(); break;
+    case CMD_STICK: A.stick_windows = !A.stick_windows; break;
+    case CMD_START_MAX: A.start_maximized = !A.start_maximized; break;
     case CMD_SHOW_STATIONS: ui_window_show(A.w_stations); break;
     case CMD_SHOW_PLAYER: ui_window_show(A.w_player); break;
     case CMD_GALLERY: ui_window_show(A.w_gallery); break;
     case CMD_SHOW_GLOBE: ui_window_show(A.w_globe); break;
     case CMD_AUTO_TUNE: globeview_set_auto_tune(!globeview_auto_tune()); break;
+    case CMD_MAP_LINES: globeview_set_lines(!globeview_lines()); break;
+    case CMD_SETTINGS: show_dialog(A.w_settings); break;
+    case CMD_MAP_NAMES: globeview_set_names(!globeview_names()); break;
     case CMD_GLOBE_FILL:
         A.w_globe->maximized = !A.w_globe->maximized;
         A.w_globe->minimized = 0;
@@ -607,10 +817,52 @@ static float auto_scale(void)
     return SCALES[best] / 100.0f;
 }
 
+/* Where the windows go until the user moves them. The globe fills the
+ * workspace; Now Playing and Stations float over its right-hand side, and
+ * Stations Here over its left. Restored, the globe is a window on the left. */
+static void default_layout(rect ws)
+{
+    int right_w = ws.w * 3 / 10, ph = A.w_player->min_h, m = 10, sh, i;
+    rect *r = &placeview_window->home;
+    ui_window *all[] = { A.w_globe, A.w_player, A.w_stations, placeview_window };
+
+    if (right_w < 330)
+        right_w = 330;
+    if (right_w > 520)
+        right_w = 520;
+    /* Stations gets at least its minimum height: in a short window it
+     * overlaps the bottom of the workspace rather than being squashed. */
+    sh = ws.h - ph - 6 - 2 * m - 60;
+    if (sh < A.w_stations->min_h)
+        sh = A.w_stations->min_h;
+    A.w_globe->home = (rect){ ws.x, ws.y, ws.w - right_w - 2 * m, ws.h };
+    A.w_player->home = (rect){ ws.x + ws.w - right_w - m, ws.y + m, right_w, ph };
+    A.w_stations->home = (rect){ ws.x + ws.w - right_w - m, ws.y + m + ph + 6, right_w, sh };
+
+    /* Clear of the crosshair in the middle and of the globe's bottom
+     * panel. */
+    r->x = ws.x + m;
+    r->y = ws.y + m;
+    r->w = ws.w / 2 - 40 < 420 ? ws.w / 2 - 40 : 420;
+    if (r->w < placeview_window->min_w)
+        r->w = placeview_window->min_w;
+    r->h = ws.h - 2 * m - 80 < 480 ? ws.h - 2 * m - 80 : 480;
+    if (r->h < placeview_window->min_h)
+        r->h = placeview_window->min_h;
+    for (i = 0; i < 4; i++)
+        all[i]->has_home = 1;
+}
+
+int app_start_maximized(void)
+{
+    return A.start_maximized;
+}
+
 int app_init(SDL_Window *win, const char *assets, const char *data)
 {
     char fonts[1024];
-    libview_hooks hooks = { play_from_list, playing_station, status };
+    libview_hooks hooks = { play_from_list, visit_station, playing_station, status };
+    placeview_hooks ph = { play_station, playing_station, player_active, website_hook };
 
     memset(&A, 0, sizeof(A));
     A.win = win;
@@ -650,20 +902,23 @@ int app_init(SDL_Window *win, const char *assets, const char *data)
                                 UIW_RESIZABLE, gallery_window, NULL);
     A.w_gallery->min_w = 450;
     A.w_gallery->min_h = 300;
-    A.w_about = ui_window_new("About Ensō Radio", ICON_APP16, 0, 0, 400, 290,
+    A.w_about = ui_window_new("About Ensō Radio", ICON_APP16, 0, 0, 400, 306,
                               UIW_DIALOG | UIW_MODAL, about_window, NULL);
+    A.w_settings = ui_window_new("Settings", ICON_SETTINGS, 0, 0, 420, 392, UIW_DIALOG,
+                                 settings_window, NULL);
+    A.w_settings->keep_on_close = 1; /* it saves first */
     A.w_globe = ui_window_new("Globe", ICON_GLOBE, 8, 8, 640, 480,
                               UIW_RESIZABLE | UIW_BACKGROUND | UIW_NO_CLOSE, globeview_draw, NULL);
     A.w_globe->maximized = config_get_int(&A.d.cfg, "ui", "globe_fills", 1, 0, 1);
     A.w_globe->min_w = 320;
     A.w_globe->min_h = 240;
     libview_init(&A.d, &hooks);
+    placeview_init(&A.d, &ph);
     listdlg_init(reload_library, status);
     {
-        char pack[1100];
-        globeview_hooks gh = { play_station, playing_station };
-        snprintf(pack, sizeof(pack), "%searth-day.pack", assets);
-        globeview_init(&A.d, &gh, pack);
+        globeview_hooks gh = { play_station, playing_station, player_active, station_held,
+                               toggle_hold, website_hook };
+        globeview_init(&A.d, &gh, assets);
     }
     ui_window_show(A.w_stations);
     ui_window_show(A.w_player);
@@ -698,6 +953,12 @@ void app_event(const SDL_Event *e)
             cmd = CMD_SCALE_AUTO;
         else if (ctrl && k == SDLK_D)
             cmd = CMD_FAV;
+        else if (ctrl && k == SDLK_H)
+            cmd = CMD_HOLD;
+        else if (ctrl && k == SDLK_COMMA)
+            cmd = CMD_SETTINGS;
+        else if (ctrl && k == SDLK_B)
+            cmd = CMD_LOCATE;
         else if (ctrl && k == SDLK_R)
             cmd = CMD_RANDOM;
         else if (ctrl && k == SDLK_F)
@@ -747,6 +1008,10 @@ static void toolbar(int x, int y, int w)
     bx += 23;
     if (ui_tool_button(0x7002, ICON_STOP, bx, y + 4, 0, "Stop"))
         command(CMD_STOP);
+    bx += 23;
+    if (ui_tool_button_ex(0x7009, ICON_HOLD, bx, y + 4, A.hold, !A.hold && !player_active(),
+                          "Hold the station while you browse others (Ctrl+H)"))
+        command(CMD_HOLD);
     bx += 27;
     separator(bx - 3, y);
     bx += 4;
@@ -838,37 +1103,14 @@ int app_frame(void)
         ui_bevel(b, y, w - 2 * b, ws.h + 4, BEVEL_SUNKEN);
         UI.workspace = ws;
         draw_rect(ws.x, ws.y, ws.w, ws.h, UI_WORKSPACE);
-        if (!A.placed) {
-            /* First frame: the workspace is known now. Fit the windows to
-             * it: Stations on the left, Now Playing on the right. */
-            /* The globe fills the workspace; Now Playing and Stations
-             * float over its right-hand side. Restored, the globe is a
-             * window on the left. */
-            int right_w = ws.w * 3 / 10, ph = 250, m = 10, sh;
-            if (right_w < 330)
-                right_w = 330;
-            if (right_w > 520)
-                right_w = 520;
-            /* Stations gets at least its minimum height: in a short
-             * window, Now Playing gives way first (down to its own
-             * minimum), then Stations overlaps the bottom of the
-             * workspace rather than being squashed. */
-            sh = ws.h - ph - 6 - 2 * m - 60;
-            if (sh < A.w_stations->min_h) {
-                ph = ws.h - 6 - 2 * m - 60 - A.w_stations->min_h;
-                if (ph < A.w_player->min_h)
-                    ph = A.w_player->min_h;
-                sh = ws.h - ph - 6 - 2 * m - 60;
-                if (sh < A.w_stations->min_h)
-                    sh = A.w_stations->min_h;
-            }
-            A.w_globe->r = (rect){ ws.x, ws.y, ws.w - right_w - 2 * m, ws.h };
-            A.w_globe->restore = A.w_globe->r;
-            A.w_player->r = (rect){ ws.x + ws.w - right_w - m, ws.y + m, right_w, ph };
-            A.w_stations->r = (rect){ ws.x + ws.w - right_w - m, ws.y + m + ph + 6, right_w, sh };
-            A.placed = 1;
-        }
+        default_layout(ws);
+        if (!A.first_frame)
+            A.first_frame = now;
+        /* Maximising can take effect a moment after the window opens, so
+         * the layout follows that even with the setting off. */
+        ui_windows_stick(A.stick_windows || now - A.first_frame < 1500);
         ui_windows();
+        libview_menu_poll();
         if (A.show_status) {
             rect r = { b, h - b - sb, w - 2 * b, sb };
             if (A.status_msg[0] && now < A.status_until)
@@ -921,6 +1163,7 @@ void app_shutdown(void)
         if (A.cursors[i])
             SDL_DestroyCursor(A.cursors[i]);
     libview_free();
+    placeview_free();
     data_free(&A.d);
     draw_shutdown();
     font_free();

@@ -402,6 +402,25 @@ static void test_track_info(void)
     CHECK(strcmp(d, "MP3 128k (country: England)") == 0);
     notes_display("rb:x", d, sizeof(d));
     CHECK(d[0] == '\0');
+
+    notes_format("MP3 128k rb:abc web:https://e.org", d, sizeof(d));
+    CHECK(strcmp(d, "MP3 128k") == 0);
+    notes_format("AAC+/HLS ?k rb:abc", d, sizeof(d));
+    CHECK(strcmp(d, "AAC+/HLS") == 0);
+    notes_format("FLAC", d, sizeof(d));
+    CHECK(strcmp(d, "FLAC") == 0);
+    notes_format("MP3 12 kids", d, sizeof(d));
+    CHECK(strcmp(d, "MP3") == 0);
+    notes_format("AACHEN local 96k", d, sizeof(d));
+    CHECK(d[0] == '\0');
+    notes_format("UNKNOWN,H.264/HLS ?k", d, sizeof(d));
+    CHECK(d[0] == '\0');
+    notes_format("", d, sizeof(d));
+    CHECK(d[0] == '\0');
+    notes_format("MP3 128k", small, 5); /* no room for the bitrate */
+    CHECK(strcmp(small, "MP3") == 0);
+    notes_format("MP3 128k", small, 3);
+    CHECK(small[0] == '\0');
 }
 
 static void test_ts_metadata(void)

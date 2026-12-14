@@ -511,6 +511,30 @@ void ui_window_close(ui_window *w)
         activate_top();
 }
 
+void ui_windows_stick(int on)
+{
+    static rect old;
+    rect ws = UI.workspace;
+    int i;
+    if (!old.w)
+        old = ws;
+    for (i = 0; i < UI.n_windows; i++) {
+        ui_window *w = UI.windows[i];
+        int resizable = (w->flags & UIW_RESIZABLE) != 0, dialog = (w->flags & UIW_DIALOG) != 0;
+        stick_rules rx = { w->min_w, resizable, dialog, w->has_home, { w->home.x, w->home.w } };
+        stick_rules ry = { w->min_h, resizable, dialog, w->has_home, { w->home.y, w->home.h } };
+        stick_span x, y;
+        if (UI.drag_window == w)
+            continue; /* caught up with when the button is let go */
+        x = stick_update(&w->stick_x, (stick_span){ w->r.x, w->r.w }, (stick_span){ old.x, old.w },
+                         (stick_span){ ws.x, ws.w }, &rx, on);
+        y = stick_update(&w->stick_y, (stick_span){ w->r.y, w->r.h }, (stick_span){ old.y, old.h },
+                         (stick_span){ ws.y, ws.h }, &ry, on);
+        w->r = (rect){ x.pos, y.pos, x.size, y.size };
+    }
+    old = ws;
+}
+
 void ui_window_center(ui_window *w)
 {
     w->r.x = UI.workspace.x + (UI.workspace.w - w->r.w) / 2;

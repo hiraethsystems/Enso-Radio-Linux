@@ -40,13 +40,23 @@ log from `~/.local/share/ensoradio/`.
 - The globe, with a dot for each place: hold the crosshair on one to
   listen. A station library by country, city and genre, with favourites,
   recently played and search.
+- Click a dot for a list of every station there, with a filter. Hold
+  (Ctrl+H) keeps the current station on while you browse the globe, and
+  Ctrl+B takes you back to it.
+- Optional sharper satellite images when you zoom in close, about 10 m a
+  pixel. Turn them on in File, Settings. They're downloaded from
+  [EOX::Maps](https://maps.eox.at/) as you look around, so its server sees
+  your IP address and which areas you view, and kept on your computer (1 GB
+  at most, unless you change it).
+- The app opens maximised, and its inner windows keep to their sides when
+  you resize it. The Window menu turns either off.
 - MP3, AAC and HE-AAC (v1 and v2), Ogg Vorbis, Opus and FLAC streams, and
   HLS streams (`.m3u8`, used by the BBC, Radio France and many others),
   unless they're encrypted. It works out the format from the stream
   itself, so a station that calls its AAC "MP3" still plays.
 - Now Playing shows the song and the artist when the station sends them
   (as a stream title, or in the tags of Ogg, FLAC and HLS streams), and a
-  Website link (also Station, Open Website) when the station has one: a
+  Website button (also Station, Open Website) when the station has one: a
   `web:https://...` word in the station's Notes, or the address the stream
   itself announces.
 - Works on KDE Plasma and GNOME, on Wayland and X11.
@@ -208,6 +218,7 @@ libraries below built first:
 tools/build_linux_deps.sh linux
 tools/build_linux_deps.sh linux-static
 python3 tools/make_earth.py --cache third_party/earth --out assets-build
+python3 tools/make_map.py --cache third_party --out assets-build
 tools/make_appimage.sh
 ```
 
@@ -228,13 +239,15 @@ sudo apt install cmake ninja-build meson curl libcurl4-openssl-dev libmpg123-dev
   libasound2-dev libdbus-1-dev libudev-dev
 ```
 
-Then build SDL3, the globe's imagery (a one-off download of NASA's Blue
-Marble, about 70 MB once built; needs Pillow) and the app, and install it
-for your user:
+Then build SDL3, the globe's imagery (a one-off 433 MB download of NASA's
+Blue Marble, about 240 MB once built; needs Pillow and 4 GB of free
+memory), its map lines and names (Natural Earth and GeoNames, about 40 MB
+to download) and the app, and install it for your user:
 
 ```sh
 tools/build_linux_deps.sh linux
 python3 tools/make_earth.py --cache third_party/earth --out assets-build
+python3 tools/make_map.py --cache third_party --out assets-build
 cmake -S . -B build-linux -G Ninja && cmake --build build-linux
 cmake --install build-linux --prefix ~/.local
 ```
@@ -299,7 +312,13 @@ header (the exact command is in `NOTES.md`).
   `tools/make_fonts.py`; all SIL Open Font License 1.1
   (`assets/fonts/OFL.txt`, `assets/fonts/OFL-Liberation.txt`).
 - Globe imagery from NASA Blue Marble: Next Generation (Reto Stöckli, NASA
-  Earth Observatory; public domain).
+  Earth Observatory; public domain). Its coastlines, borders, lakes,
+  rivers and country names come from Natural Earth (public domain), with
+  borders and names changed as described in `tools/make_map.py`; its town
+  names from GeoNames (geonames.org), licensed CC BY 4.0.
+- Close-up imagery, when downloaded: [EOxCloudless](https://cloudless.eox.at)
+  by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 &
+  2017), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - The bundled station list (`assets/stations/linux/stations.txt`), lists
   made with `tools/rb_to_stations.py` and lists the app downloads come
   from Radio Browser (radio-browser.info), whose API documentation says it

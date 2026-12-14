@@ -75,7 +75,9 @@
     X(glTexParameterf, void, (GLenum, GLenum, GLfloat))                                        \
     X(glReadPixels, void, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))            \
     X(glDepthMask, void, (GLboolean))                                                          \
-    X(glDrawElements, void, (GLenum, GLsizei, GLenum, const void *))
+    X(glDrawElements, void, (GLenum, GLsizei, GLenum, const void *))                           \
+    X(glVertexAttribDivisor, void, (GLuint, GLuint))                                           \
+    X(glDrawArraysInstanced, void, (GLenum, GLint, GLsizei, GLsizei))
 
 #define ENSO_GL_DECLARE(name, ret, args) extern ret(APIENTRY *enso_##name) args;
 ENSO_GL_FUNCS(ENSO_GL_DECLARE)
@@ -145,10 +147,16 @@ ENSO_GL_FUNCS(ENSO_GL_DECLARE)
 #define glReadPixels enso_glReadPixels
 #define glDepthMask enso_glDepthMask
 #define glDrawElements enso_glDrawElements
+#define glVertexAttribDivisor enso_glVertexAttribDivisor
+#define glDrawArraysInstanced enso_glDrawArraysInstanced
 #endif
 
 /* Loads every function above from the current context. Returns 0, or -1
  * with the first missing name in *missing. */
 int gl_load(const char **missing);
+
+/* Compiles and links a shader program. Returns 0 on failure, logged with
+ * `what`. */
+GLuint gl_build(const char *vs_src, const char *fs_src, const char *what);
 
 #endif

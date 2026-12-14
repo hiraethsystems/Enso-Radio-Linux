@@ -10,6 +10,8 @@
 
 #include "gl.h"
 #include "log.h"
+#include "maplines.h"
+#include "tilenet.h"
 
 #define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
@@ -26,6 +28,11 @@
 #define WORKERS 2
 #define UPLOADS_PER_FRAME 8
 #define MAX_DRAW 1024
+#define FADE_MS 350           /* downloaded tiles fade in */
+#define BLANK_RETRY_MS 600000 /* the server has no picture of it */
+#define FAILED_RETRY_MS 3000
+#define NEAR_LEVEL 7          /* tiles drawn from their corner, for precision */
+#define STALE_FRAMES 5        /* no longer in view: not worth loading */
 #define FOV_Y_DEG 40.0
 #define PI 3.14159265358979323846
 #define DEG (PI / 180.0)
@@ -140,7 +147,22 @@ static uint32_t table_mask;
 
 static uint32_t tkey(int level, int x, int y)
 {
-    return ((uint32_t)level << 24) | ((uint32_t)x << 12) | (uint32_t)y;
+    return ((uint32_t)level << 28) | ((uint32_t)x << 14) | (uint32_t)y;
+}
+
+static int key_level(uint32_t key)
+{
+    return (int)(key >> 28);
+}
+
+static int key_x(uint32_t key)
+{
+    return (int)(key >> 14) & 0x3FFF;
+}
+
+static int key_y(uint32_t key)
+{
+    return (int)key & 0x3FFF;
 }
 
 static int find_entry(uint32_t key)
@@ -208,18 +230,23 @@ static int open_pack(const char *path)
 
 /* ---- tile cache and loaders ---- */
 
-enum { SLOT_EMPTY, SLOT_LOADING, SLOT_READY };
+/* FAILED: nothing to draw; asked for again at `retry`. */
+enum { SLOT_EMPTY, SLOT_LOADING, SLOT_READY, SLOT_FAILED };
 
 typedef struct {
     uint32_t key;
     int state;
     GLuint tex;
     uint64_t used; /* frame last drawn */
+    uint64_t since, retry; /* ms */
+    int holes;     /* parts of it are transparent: the server has none */
+    int blank;     /* all of it is */
 } slot;
 
 typedef struct {
     uint32_t key;
-    int w, h;
+    int w, h, comp;
+    int blank;
     unsigned char *px;
 } decoded;
 
@@ -229,10 +256,96 @@ static SDL_Mutex *qlock;
 static SDL_Condition *qcond;
 static uint32_t queue[QUEUE_MAX];
 static int n_queue;
-static decoded done[QUEUE_MAX];
+static decoded done[CACHE_SLOTS]; /* at most one for each slot */
 static int n_done;
 static SDL_Thread *workers[WORKERS];
 static int quitting;
+static int online; /* levels past the pack's are downloaded */
+
+static void finished(uint32_t key, unsigned char *px, int w, int h, int comp, int blank)
+{
+    SDL_LockMutex(qlock);
+    if (n_done < CACHE_SLOTS) {
+        decoded d = { key, w, h, comp, blank, px };
+        done[n_done++] = d; /* px NULL: there is nothing to draw */
+    } else {
+        stbi_image_free(px);
+    }
+    SDL_UnlockMutex(qlock);
+}
+
+/* Puts a downloaded tile's four pictures together. Where the server has
+ * none the result is transparent, and the pack's imagery shows. Returns 0
+ * if a picture doesn't decode. */
+static int compose(uint32_t key, const webtile *t)
+{
+    enum { HALF = TILE_PX / 2 };
+    int i, n = 0, comp, r, c;
+    unsigned char *out;
+    for (i = 0; i < WEBTILE_PARTS; i++)
+        n += t->size[i] != 0;
+    if (!n) {
+        finished(key, NULL, 0, 0, 0, 1);
+        return 1;
+    }
+    comp = n == WEBTILE_PARTS ? 3 : 4;
+    out = calloc((size_t)TILE_PX * TILE_PX, (size_t)comp); /* stbi frees with free() */
+    if (!out)
+        return 0;
+    for (i = 0; i < WEBTILE_PARTS; i++) {
+        int w, h, k;
+        unsigned char *px;
+        if (!t->size[i])
+            continue;
+        px = stbi_load_from_memory(t->data[i], (int)t->size[i], &w, &h, &k, 3);
+        if (!px || w != HALF || h != HALF) {
+            stbi_image_free(px);
+            free(out);
+            return 0;
+        }
+        for (r = 0; r < HALF; r++) {
+            const unsigned char *s = px + r * HALF * 3;
+            unsigned char *d = out + ((r + (i / 2) * HALF) * TILE_PX + (i % 2) * HALF) * comp;
+            for (c = 0; c < HALF; c++, s += 3, d += comp) {
+                d[0] = s[0];
+                d[1] = s[1];
+                d[2] = s[2];
+                if (comp == 4)
+                    d[3] = 255;
+            }
+        }
+        stbi_image_free(px);
+    }
+    finished(key, out, TILE_PX, TILE_PX, comp, 0);
+    return 1;
+}
+
+/* From the download thread. */
+static void downloaded(int level, int x, int y, const webtile *t)
+{
+    uint32_t key = tkey(level, x, y);
+    if (!t || !compose(key, t)) {
+        if (t)
+            tilenet_forget(level, x, y);
+        finished(key, NULL, 0, 0, 0, 0);
+    }
+}
+
+/* A tile past the pack's levels: from the kept files, else downloaded. */
+static void load_online(uint32_t key)
+{
+    int level = key_level(key), x = key_x(key), y = key_y(key);
+    unsigned char *buf;
+    webtile t;
+    if (tilenet_kept(level, x, y, &buf, &t)) {
+        int ok = compose(key, &t);
+        SDL_free(buf);
+        if (ok)
+            return;
+        tilenet_forget(level, x, y);
+    }
+    tilenet_request(level, x, y);
+}
 
 static int SDLCALL worker(void *ud)
 {
@@ -253,6 +366,10 @@ static int SDLCALL worker(void *ud)
         key = queue[--n_queue]; /* newest first: what the view needs now */
         SDL_UnlockMutex(qlock);
 
+        if (key_level(key) > max_level) {
+            load_online(key);
+            continue;
+        }
         e = find_entry(key);
         if (f && e >= 0 && (buf = malloc(entries[e].size)) != NULL &&
             fseek(f, (long)entries[e].off, SEEK_SET) == 0 &&
@@ -260,17 +377,7 @@ static int SDLCALL worker(void *ud)
             px = stbi_load_from_memory(buf, (int)entries[e].size, &w, &h, &comp, 3);
         free(buf);
 
-        SDL_LockMutex(qlock);
-        if (n_done < QUEUE_MAX) {
-            done[n_done].key = key;
-            done[n_done].w = w;
-            done[n_done].h = h;
-            done[n_done].px = px; /* NULL on failure: the slot is freed */
-            n_done++;
-        } else {
-            stbi_image_free(px);
-        }
-        SDL_UnlockMutex(qlock);
+        finished(key, px, w, h, 3, 0);
     }
     if (f)
         fclose(f);
@@ -294,10 +401,19 @@ static slot *want(int level, int x, int y)
     int i;
     if (s) {
         s->used = frame_no;
-        return s->state == SLOT_READY ? s : NULL;
+        if (s->state == SLOT_FAILED && SDL_GetTicks() >= s->retry)
+            s->state = SLOT_EMPTY;
+        else
+            return s->state == SLOT_READY ? s : NULL;
     }
-    if (find_entry(key) < 0)
+    if (level > max_level) {
+        /* Nothing is sharper where the coarser tile is already blank. */
+        slot *p = online ? find_slot(tkey(level - 1, x >> 1, y >> 1)) : NULL;
+        if (!online || (p && p->blank))
+            return NULL;
+    } else if (find_entry(key) < 0) {
         return NULL;
+    }
     /* A free slot, or the least recently drawn one (never level 0, and
      * never one drawn this frame). */
     for (i = 0; i < CACHE_SLOTS; i++) {
@@ -306,7 +422,8 @@ static slot *want(int level, int x, int y)
             victim = c;
             break;
         }
-        if (c->state == SLOT_READY && c->used != frame_no && (c->key >> 24) != 0 &&
+        if ((c->state == SLOT_READY || c->state == SLOT_FAILED) && c->used != frame_no &&
+            key_level(c->key) != 0 &&
             (!victim || c->used < victim->used))
             victim = c;
     }
@@ -324,13 +441,23 @@ static slot *want(int level, int x, int y)
     queue[n_queue++] = key;
     SDL_SignalCondition(qcond);
     SDL_UnlockMutex(qlock);
-    if (victim->tex && victim->state == SLOT_READY) {
-        /* Keep the GL texture for reuse. */
-    }
+    /* The GL texture is kept for reuse. */
+    victim->blank = victim->holes = 0;
     victim->key = key;
     victim->state = SLOT_LOADING;
     victim->used = frame_no;
     return NULL;
+}
+
+/* 0 if a queued tile has gone out of view: its slot is then free. */
+static int still_wanted(int level, int x, int y)
+{
+    slot *s = find_slot(tkey(level, x, y));
+    if (s && s->used + STALE_FRAMES >= frame_no)
+        return 1;
+    if (s && s->state == SLOT_LOADING)
+        s->state = SLOT_EMPTY;
+    return 0;
 }
 
 void earth_update(void)
@@ -341,7 +468,14 @@ void earth_update(void)
     frame_no++;
     if (!qlock)
         return;
+    if (online)
+        tilenet_drop(still_wanted);
     SDL_LockMutex(qlock);
+    for (i = n = 0; i < n_queue; i++)
+        if (key_level(queue[i]) <= max_level ||
+            still_wanted(key_level(queue[i]), key_x(queue[i]), key_y(queue[i])))
+            queue[n++] = queue[i];
+    n_queue = n;
     n = n_done < UPLOADS_PER_FRAME ? n_done : UPLOADS_PER_FRAME;
     memcpy(batch, done, sizeof(decoded) * (size_t)n);
     memmove(done, done + n, sizeof(decoded) * (size_t)(n_done - n));
@@ -352,13 +486,16 @@ void earth_update(void)
         slot *s = find_slot(batch[i].key);
         if (s && s->state == SLOT_LOADING) {
             if (!batch[i].px) {
-                s->state = SLOT_EMPTY;
+                s->blank = batch[i].blank;
+                s->state = SLOT_FAILED;
+                s->retry = SDL_GetTicks() + (s->blank ? BLANK_RETRY_MS : FAILED_RETRY_MS);
             } else {
                 if (!s->tex)
                     glGenTextures(1, &s->tex);
                 glBindTexture(GL_TEXTURE_2D, s->tex);
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, batch[i].w, batch[i].h, 0, GL_RGB,
+                glTexImage2D(GL_TEXTURE_2D, 0, batch[i].comp == 4 ? GL_RGBA8 : GL_RGB8, batch[i].w,
+                             batch[i].h, 0, batch[i].comp == 4 ? GL_RGBA : GL_RGB,
                              GL_UNSIGNED_BYTE, batch[i].px);
                 glGenerateMipmap(GL_TEXTURE_2D);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -370,6 +507,8 @@ void earth_update(void)
                 glTexParameterf(GL_TEXTURE_2D, 0x84FE, 8.0f);
                 (void)glGetError();
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                s->holes = batch[i].comp == 4;
+                s->since = SDL_GetTicks();
                 s->state = SLOT_READY;
             }
         }
@@ -396,6 +535,8 @@ static GLuint grid_vao[2], grid_vbo[2], grid_ibo[2];
 static int grid_n_index[2];
 static GLuint atmo_vao, dot_vao, dot_vbo;
 static GLint tu_vp, tu_cam, tu_bounds, tu_uv, tu_tex, tu_flat, tu_flat_col;
+static GLint tu_near, tu_org, tu_corner, tu_alpha, tu_match, tu_base, tu_first, tu_basex, tu_firstx,
+    tu_sea;
 static GLint au_inv_right, au_inv_up, au_inv_fwd, au_cam, au_focal, au_size;
 static GLint du_size;
 
@@ -406,15 +547,40 @@ static const char *TILE_VS =
     "uniform vec3 cam;\n"       /* camera position, km */
     "uniform vec4 bounds;\n"    /* lon0, lat0 (north edge), dlon, dlat, degrees */
     "uniform vec4 uvx;\n"       /* texture offset xy, scale zw */
+    "uniform int near_tile;\n"
+    "uniform vec4 basex;\n"     /* the same for base and first, below */
+    "uniform vec4 firstx;\n"
+    "out vec2 v_base;\n"
+    "out vec2 v_first;\n"
+    "uniform vec3 org;\n"       /* the tile's north-west corner from the camera, km */
+    "uniform vec4 corner;\n"    /* its sin and cos of latitude, then longitude */
     "out vec2 v_uv;\n"
     "out vec3 v_n;\n"
     "out vec3 v_view;\n"
     "void main() {\n"
-    "    float lon = radians(bounds.x + uv.x * bounds.z);\n"
-    "    float lat = radians(bounds.y - uv.y * bounds.w);\n"
-    "    vec3 n = vec3(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));\n"
-    "    vec3 rel = n * 6371.0 - cam;\n"
+    "    vec3 n, rel;\n"
+    "    if (near_tile != 0) {\n"
+    /* Small tiles, seen from close up: single precision over the whole
+     * Earth is metres out, so work from the corner, with the sines of
+     * small angles as series. */
+    "        float a = radians(-uv.y * bounds.w), b = radians(uv.x * bounds.z);\n"
+    "        float sa = a - a * a * a / 6.0, ca1 = a * a * (0.5 - a * a / 24.0);\n"
+    "        float sb = b - b * b * b / 6.0, cb1 = b * b * (0.5 - b * b / 24.0);\n"
+    "        float dc = -corner.y * ca1 - corner.x * sa;\n"
+    "        float ds = -corner.x * ca1 + corner.y * sa;\n"
+    "        float cl = corner.y + dc, rad = dc - cl * cb1, east = cl * sb;\n"
+    "        rel = org + 6371.0 * vec3(rad * corner.z + east * corner.w, ds,\n"
+    "                                  rad * corner.w - east * corner.z);\n"
+    "        n = normalize(rel + cam);\n"
+    "    } else {\n"
+    "        float lon = radians(bounds.x + uv.x * bounds.z);\n"
+    "        float lat = radians(bounds.y - uv.y * bounds.w);\n"
+    "        n = vec3(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));\n"
+    "        rel = n * 6371.0 - cam;\n"
+    "    }\n"
     "    v_uv = uvx.xy + uv * uvx.zw;\n"
+    "    v_base = basex.xy + uv * basex.zw;\n"
+    "    v_first = firstx.xy + uv * firstx.zw;\n"
     "    v_n = n;\n"
     "    v_view = -rel;\n"
     "    gl_Position = vp * vec4(rel, 1.0);\n"
@@ -428,13 +594,44 @@ static const char *TILE_FS =
     "uniform sampler2D tex;\n"
     "uniform int flat_tile;\n"
     "uniform vec3 flat_col;\n"
+    "uniform float alpha;\n"
+    /* Downloaded imagery, brought to the pack's colours: base is the pack's
+     * deepest tile here, first the coarsest downloaded one. */
+    "in vec2 v_base;\n"
+    "in vec2 v_first;\n"
+    "uniform int match_base;\n"
+    "uniform sampler2D base;\n"
+    "uniform sampler2D first;\n"
+    "uniform float sea;\n"
+    "const vec3 LUM = vec3(0.30, 0.59, 0.11);\n"
+    "vec3 matched(vec3 c) {\n"
+    "    vec3 b = texture(base, v_base).rgb;\n"
+    /* Both averaged over about 10 km. The brightness follows the pack's,
+     * the hue only some of the way; not where the average has much sea. */
+    "    vec3 bm = max(textureLod(base, v_base, 4.0).rgb, 0.02);\n"
+    "    vec3 fm = max(textureLod(first, v_first, 5.0).rgb, 0.02);\n"
+    "    float gl = dot(bm, LUM) / dot(fm, LUM);\n"
+    "    vec3 hue = clamp(bm / fm / gl, 0.5, 1.4);\n"
+    "    hue = mix(vec3(1.0), hue, max(0.45 + 0.55 * smoothstep(0.5, 0.8, dot(fm, LUM)), sea));\n"
+    "    vec3 gain = hue * clamp(gl, 0.6, 1.5);\n"
+    "    gain = mix(gain, vec3(1.0), smoothstep(0.0, 0.10, bm.b - bm.g));\n"
+    "    vec3 land = c * gain;\n"
+    /* The sea is patchy in the downloaded imagery: where both say water,
+     * the pack's is shown in wide views. */
+    "    float w = smoothstep(0.03, 0.14, b.b - b.g) * smoothstep(0.0, 0.05, c.b - c.r) *\n"
+    "              (1.0 - smoothstep(0.35, 0.55, dot(c, LUM)));\n"
+    "    return mix(land, b, w * sea);\n"
+    "}\n"
     "out vec4 frag;\n"
     "void main() {\n"
-    "    vec3 c = flat_tile != 0 ? flat_col : texture(tex, v_uv).rgb;\n"
+    "    vec4 t = flat_tile != 0 ? vec4(flat_col, 1.0) : texture(tex, v_uv);\n"
+    "    vec3 c = t.rgb / max(t.a, 0.004);\n" /* filtered across a hole's edge */
+    "    if (match_base != 0)\n"
+    "        c = matched(c);\n"
     /* A little blue haze towards the edge of the disc, as through air. */
     "    float facing = max(dot(normalize(v_n), normalize(v_view)), 0.0);\n"
     "    float haze = pow(1.0 - facing, 3.0) * 0.55;\n"
-    "    frag = vec4(mix(c, vec3(0.42, 0.62, 1.0), haze), 1.0);\n"
+    "    frag = vec4(mix(c, vec3(0.42, 0.62, 1.0), haze), t.a * alpha);\n"
     "}\n";
 
 /* The atmosphere: a glow around the disc, from each pixel's ray's closest
@@ -509,42 +706,6 @@ static const char *DOT_FS =
     "    vec3 c = mix(v_col.rgb, v_col.rgb * 0.35, smoothstep(0.66 - aa, 0.66 + aa, d));\n"
     "    frag = vec4(c * outer * v_col.a, outer * v_col.a);\n"
     "}\n";
-
-static GLuint build(const char *vs_src, const char *fs_src)
-{
-    GLuint vs = glCreateShader(GL_VERTEX_SHADER), fs = glCreateShader(GL_FRAGMENT_SHADER), p;
-    GLint ok = 0;
-    char log[1024];
-    glShaderSource(vs, 1, &vs_src, NULL);
-    glCompileShader(vs);
-    glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        glGetShaderInfoLog(vs, sizeof(log), NULL, log);
-        LOG("globe: vertex shader: %s", log);
-        return 0;
-    }
-    glShaderSource(fs, 1, &fs_src, NULL);
-    glCompileShader(fs);
-    glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        glGetShaderInfoLog(fs, sizeof(log), NULL, log);
-        LOG("globe: fragment shader: %s", log);
-        return 0;
-    }
-    p = glCreateProgram();
-    glAttachShader(p, vs);
-    glAttachShader(p, fs);
-    glLinkProgram(p);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        glGetProgramInfoLog(p, sizeof(log), NULL, log);
-        LOG("globe: link: %s", log);
-        return 0;
-    }
-    return p;
-}
 
 /* A grid of (segs+1)^2 vertices over the unit square, wound clockwise as
  * seen from outside the sphere. */
@@ -624,12 +785,19 @@ static int dot_cap;
 
 /* ---- setup ---- */
 
-int earth_init(const char *path)
+static int show_lines = 1;
+
+void earth_show_lines(int on)
+{
+    show_lines = on;
+}
+
+int earth_init(const char *path, const char *lines_path, const char *cache_dir)
 {
     int i;
-    tile_prog = build(TILE_VS, TILE_FS);
-    atmo_prog = build(ATMO_VS, ATMO_FS);
-    dot_prog = build(DOT_VS, DOT_FS);
+    tile_prog = gl_build(TILE_VS, TILE_FS, "globe");
+    atmo_prog = gl_build(ATMO_VS, ATMO_FS, "globe");
+    dot_prog = gl_build(DOT_VS, DOT_FS, "globe");
     if (!tile_prog || !atmo_prog || !dot_prog)
         return -1;
     tu_vp = glGetUniformLocation(tile_prog, "vp");
@@ -637,6 +805,16 @@ int earth_init(const char *path)
     tu_bounds = glGetUniformLocation(tile_prog, "bounds");
     tu_uv = glGetUniformLocation(tile_prog, "uvx");
     tu_tex = glGetUniformLocation(tile_prog, "tex");
+    tu_near = glGetUniformLocation(tile_prog, "near_tile");
+    tu_org = glGetUniformLocation(tile_prog, "org");
+    tu_corner = glGetUniformLocation(tile_prog, "corner");
+    tu_match = glGetUniformLocation(tile_prog, "match_base");
+    tu_base = glGetUniformLocation(tile_prog, "base");
+    tu_first = glGetUniformLocation(tile_prog, "first");
+    tu_basex = glGetUniformLocation(tile_prog, "basex");
+    tu_firstx = glGetUniformLocation(tile_prog, "firstx");
+    tu_sea = glGetUniformLocation(tile_prog, "sea");
+    tu_alpha = glGetUniformLocation(tile_prog, "alpha");
     tu_flat = glGetUniformLocation(tile_prog, "flat_tile");
     tu_flat_col = glGetUniformLocation(tile_prog, "flat_col");
     au_inv_right = glGetUniformLocation(atmo_prog, "right");
@@ -663,6 +841,8 @@ int earth_init(const char *path)
         glEnableVertexAttribArray((GLuint)i);
     glBindVertexArray(0);
 
+    maplines_init(lines_path);
+
     if (open_pack(path) != 0) {
         LOG("globe: no imagery at %s; the globe will be plain", path);
         return 0;
@@ -670,6 +850,7 @@ int earth_init(const char *path)
     LOG("globe: %d imagery tiles, levels 0-%d", n_entries, max_level);
     qlock = SDL_CreateMutex();
     qcond = SDL_CreateCondition();
+    tilenet_init(cache_dir, downloaded);
     for (i = 0; i < WORKERS; i++)
         workers[i] = SDL_CreateThread(worker, "enso_tiles", NULL);
     return 0;
@@ -686,12 +867,14 @@ void earth_shutdown(void)
         for (i = 0; i < WORKERS; i++)
             if (workers[i])
                 SDL_WaitThread(workers[i], NULL);
+        tilenet_shutdown();
         for (i = 0; i < n_done; i++)
             stbi_image_free(done[i].px);
     }
     for (i = 0; i < CACHE_SLOTS; i++)
         if (slots[i].tex)
             glDeleteTextures(1, &slots[i].tex);
+    maplines_shutdown();
     free(entries);
     free(table);
     free(places);
@@ -709,6 +892,25 @@ static int n_draw;
 static double vis_angle; /* radians from the nadir that can be on screen */
 static earth_camera cur_cam;
 static frame cur_frame;
+static int wants_online, shows_online;
+
+void earth_set_online(int on)
+{
+    if (!qlock)
+        return; /* no pack: nothing to start from */
+    online = on;
+    tilenet_enable(on);
+}
+
+int earth_wants_online(void)
+{
+    return wants_online;
+}
+
+int earth_shows_online(void)
+{
+    return shows_online;
+}
 
 static double clamp(double v, double lo, double hi)
 {
@@ -735,15 +937,50 @@ static double box_angle(double lat0, double lat1, double lon0, double lon1)
                       -1.0, 1.0));
 }
 
+/* Room for box_angle being approximate: less of it close up, where 0.02
+ * (127 km) would be many times the view. */
+static double vis_margin(void)
+{
+    return fmin(0.02, vis_angle * 0.2 + 0.0002);
+}
+
+/* Whether a small tile reaches into the picture, or a bit past its edges.
+ * vis_angle is a circle around the picture's corners, nearly twice its
+ * area. */
+static int tile_on_screen(double lat0, double lat1, double lon0, double lon1)
+{
+    double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
+    double mx = cur_frame.w * 0.05, my = cur_frame.h * 0.05;
+    int i;
+    for (i = 0; i < 4; i++) {
+        vec3 p = scale3(unit_ll(i & 1 ? lat0 : lat1, i & 2 ? lon0 : lon1), EARTH_R);
+        double x, y;
+        if (!to_screen(&cur_frame, sub3(p, cur_frame.pos), &x, &y))
+            return 1;
+        x0 = fmin(x0, x);
+        x1 = fmax(x1, x);
+        y0 = fmin(y0, y);
+        y1 = fmax(y1, y);
+    }
+    return x1 >= -mx && x0 <= cur_frame.w + mx && y1 >= -my && y0 <= cur_frame.h + my;
+}
+
+/* Whether any of a lat/lon box can be on screen. */
+static int box_visible(double north, double south, double west, double east)
+{
+    return box_angle(north, south, west, east) <= vis_angle + vis_margin();
+}
+
 static void select_tiles(int level, int x, int y)
 {
     double dlon = 360.0 / (2 << level), dlat = 180.0 / (1 << level);
     double lon0 = -180.0 + x * dlon, lat0 = 90.0 - y * dlat, lat1 = lat0 - dlat;
     double ang = box_angle(lat0, lat1, lon0, lon0 + dlon), dist, edge, px;
 
-    if (ang > vis_angle + 0.02)
+    if (ang > vis_angle + vis_margin() ||
+        (level >= NEAR_LEVEL && !tile_on_screen(lat0, lat1, lon0, lon0 + dlon)))
         return;
-    if (level < max_level) {
+    if (level < TILENET_MAX_LEVEL && max_level >= 0) {
         /* How big the tile's texels are on screen: if one texel would cover
          * more than ~1.2 px, use the children. */
         double near_lat = clamp(cur_cam.lat, lat1, lat0);
@@ -751,7 +988,9 @@ static void select_tiles(int level, int x, int y)
         dist = sqrt(cur_cam.alt * cur_cam.alt + surf * surf);
         edge = fmax(dlat, dlon * cos(near_lat * DEG)) * DEG * EARTH_R;
         px = edge / dist * cur_frame.focal;
-        if (px > TILE_PX * 1.2) {
+        if (px > TILE_PX * 1.2 && level >= max_level)
+            wants_online = 1;
+        if (px > TILE_PX * 1.2 && (level < max_level || online)) {
             select_tiles(level + 1, 2 * x, 2 * y);
             select_tiles(level + 1, 2 * x + 1, 2 * y);
             select_tiles(level + 1, 2 * x, 2 * y + 1);
@@ -769,45 +1008,116 @@ static void select_tiles(int level, int x, int y)
 
 /* ---- drawing ---- */
 
+/* Where tile `t` lies in its ancestor `a`'s picture: offset and scale. */
+static void part_of(const tile_ref *t, const slot *a, GLint uniform)
+{
+    int dl = t->level - key_level(a->key), m = (1 << dl) - 1;
+    float sc = 1.0f / (float)(1 << dl);
+    glUniform4f(uniform, (float)(t->x & m) * sc, (float)(t->y & m) * sc, sc, sc);
+}
+
+/* Draws tile `t` with the imagery of `s`, which is the tile's own or that
+ * of an ancestor; NULL: plain blue. The tile's place is already set. */
+static void draw_tile(const tile_ref *t, const slot *s, float alpha, const slot *base,
+                      const slot *first)
+{
+    int k = t->level <= 2 ? 0 : 1;
+    int downloaded_one = s && key_level(s->key) > max_level;
+    if (s) {
+        part_of(t, s, tu_uv);
+        glBindTexture(GL_TEXTURE_2D, s->tex);
+        shows_online |= downloaded_one;
+    }
+    glUniform1i(tu_match, downloaded_one && base && first);
+    glUniform1i(tu_flat, s ? 0 : 1);
+    glUniform1f(tu_alpha, alpha);
+    if (alpha < 1 || (s && s->holes))
+        glEnable(GL_BLEND);
+    else
+        glDisable(GL_BLEND);
+    glDrawElements(GL_TRIANGLES, grid_n_index[k], GL_UNSIGNED_SHORT, (void *)0);
+}
+
 static void draw_tiles(const float vp[16])
 {
+    uint64_t now = SDL_GetTicks();
     int i;
     glUseProgram(tile_prog);
     glUniformMatrix4fv(tu_vp, 1, GL_FALSE, vp);
     glUniform3f(tu_cam, (float)cur_frame.pos.x, (float)cur_frame.pos.y, (float)cur_frame.pos.z);
     glUniform1i(tu_tex, 0);
+    glUniform1i(tu_base, 1);
+    glUniform1i(tu_first, 2);
+    glUniform1f(tu_sea, (float)clamp((cur_cam.alt - 15) / 60, 0, 1));
     glUniform3f(tu_flat_col, 0.05f, 0.12f, 0.32f);
     glActiveTexture(GL_TEXTURE0);
+    /* The window's own alpha stays 1, or the desktop could show through. */
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     for (i = 0; i < n_draw; i++) {
         const tile_ref *t = &draw_list[i];
         double dlon = 360.0 / (2 << t->level), dlat = 180.0 / (1 << t->level);
-        int L = t->level, x = t->x, y = t->y, k = t->level <= 2 ? 0 : 1;
-        slot *s = NULL;
-        float ox = 0, oy = 0, sc = 1;
-        /* The tile itself, else the nearest ancestor that is loaded. */
-        while (L >= 0) {
-            s = want(L, x, y);
-            if (s)
+        double lon = -180.0 + t->x * dlon, lat = 90.0 - t->y * dlat;
+        int L = t->level, x = t->x, y = t->y, n = 0, wait = 0;
+        slot *s, *stack[16], *base = NULL, *first = NULL;
+        float fade[16];
+
+        glUniform4f(tu_bounds, (float)lon, (float)lat, (float)dlon, (float)dlat);
+        glUniform1i(tu_near, t->level >= NEAR_LEVEL);
+        if (t->level >= NEAR_LEVEL) {
+            vec3 o = sub3(scale3(unit_ll(lat, lon), EARTH_R), cur_frame.pos);
+            glUniform3f(tu_org, (float)o.x, (float)o.y, (float)o.z);
+            glUniform4f(tu_corner, (float)sin(lat * DEG), (float)cos(lat * DEG),
+                        (float)sin(lon * DEG), (float)cos(lon * DEG));
+        }
+        glBindVertexArray(grid_vao[t->level <= 2 ? 0 : 1]);
+
+        if (L > max_level) {
+            /* The two tiles the colours are matched with. */
+            int d = L - max_level;
+            base = want(max_level, x >> d, y >> d);
+            d--;
+            first = want(max_level + 1, x >> d, y >> d);
+            /* Nothing downloaded is shown before its colours can be. */
+            s = first ? NULL : find_slot(tkey(max_level + 1, x >> d, y >> d));
+            wait = s && s->state == SLOT_LOADING;
+            if (base && first) {
+                part_of(t, base, tu_basex);
+                part_of(t, first, tu_firstx);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, base->tex);
+                glActiveTexture(GL_TEXTURE2);
+                glBindTexture(GL_TEXTURE_2D, first->tex);
+                glActiveTexture(GL_TEXTURE0);
+            }
+        }
+
+        /* The tile itself, else the nearest ancestor that is loaded; and
+         * what shows through it while it fades in or has holes. */
+        for (; L >= 0; L--, x >>= 1, y >>= 1) {
+            /* Only every other level is worth downloading on the way. */
+            if (n == 0 && (L <= max_level || (t->level - L) % 2 == 0)) {
+                s = want(L, x, y);
+            } else {
+                s = find_slot(tkey(L, x, y));
+                if (s && s->state != SLOT_READY)
+                    s = NULL;
+                if (s)
+                    s->used = frame_no;
+            }
+            if (!s || (wait && L > max_level))
+                continue;
+            fade[n] = L > max_level && now - s->since < FADE_MS
+                          ? (float)(now - s->since) / FADE_MS : 1.0f;
+            stack[n] = s;
+            if (fade[n++] >= 1 && !s->holes)
                 break;
-            L--;
-            x >>= 1;
-            y >>= 1;
         }
-        if (s && L < t->level) {
-            int dl = t->level - L, m = (1 << dl) - 1;
-            sc = 1.0f / (float)(1 << dl);
-            ox = (float)(t->x & m) * sc;
-            oy = (float)(t->y & m) * sc;
-        }
-        glUniform4f(tu_bounds, (float)(-180.0 + t->x * dlon), (float)(90.0 - t->y * dlat),
-                    (float)dlon, (float)dlat);
-        glUniform4f(tu_uv, ox, oy, sc, sc);
-        glUniform1i(tu_flat, s ? 0 : 1);
-        if (s)
-            glBindTexture(GL_TEXTURE_2D, s->tex);
-        glBindVertexArray(grid_vao[k]);
-        glDrawElements(GL_TRIANGLES, grid_n_index[k], GL_UNSIGNED_SHORT, (void *)0);
+        if (L < 0)
+            draw_tile(t, NULL, 1, NULL, NULL);
+        while (n-- > 0)
+            draw_tile(t, stack[n], fade[n], base, first);
     }
+    glDisable(GL_BLEND);
 }
 
 static void add_dot(int *n, float x, float y, float r, unsigned rgba, float ring)
@@ -891,6 +1201,8 @@ void earth_render(const earth_camera *cam, int w, int h, float dot_scale, int ca
     double horizon;
 
     cur_cam = *cam;
+    if (online)
+        tilenet_look_at(cam->lat, cam->lon);
     make_frame(cam, w, h, &cur_frame);
     view_proj(&cur_frame, vp);
 
@@ -905,6 +1217,7 @@ void earth_render(const earth_camera *cam, int w, int h, float dot_scale, int ca
             vis_angle = horizon;
     }
     n_draw = 0;
+    wants_online = shows_online = 0;
     select_tiles(0, 0, 0);
     select_tiles(0, 1, 0);
 
@@ -932,6 +1245,11 @@ void earth_render(const earth_camera *cam, int w, int h, float dot_scale, int ca
     draw_tiles(vp);
     glDisable(GL_CULL_FACE);
 
+    if (show_lines) {
+        maplines_view v = { vp, { cur_frame.pos.x, cur_frame.pos.y, cur_frame.pos.z }, w, h,
+                            cam->alt / cur_frame.focal, dot_scale, box_visible };
+        maplines_draw(&v);
+    }
     draw_dots(w, h, dot_scale, candidate, playing);
     glBindVertexArray(0);
 }

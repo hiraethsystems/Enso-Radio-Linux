@@ -8,17 +8,24 @@
 
 #include "config.h"
 #include "earth.h"
+#include "fs.h"
 /* core/globe.h's dwell timer: a place plays once it has stayed under the
  * crosshair for a moment. */
 #include "globe.h"
 #include "log.h"
+#include "maplabels.h"
+#include "place_view.h"
+#include "tilenet.h"
 
 #define DWELL_S 0.8
-#define PANEL_H 50
+#define PANEL_H 56
+#define ONLINE_UNSET (-1)
 #define PICK_PX 22     /* logical px around the crosshair */
 #define ALT_HOME 12000.0
 
 static app_data *D;
+static int online = ONLINE_UNSET; /* downloaded imagery; UNSET: off, never chosen */
+static int keep_mb = 1024;        /* disk space for it */
 static globeview_hooks H;
 static earth_camera cam;
 static double alt_target;
@@ -31,9 +38,12 @@ static int press_x, press_y;
 static uint64_t last_ms;
 static globe_dwell dwell;
 static int candidate = -1, auto_tune = 1, started;
+static int show_lines = 1, show_names = 1;
 static int px_w, px_h; /* the globe's size in real pixels, last frame */
 
 static void underlay(int w, int h, void *ud);
+
+static const char HELD_TIP[] = "A station is held: pick another from a list";
 
 static double wrap_lon(double lon)
 {
@@ -49,8 +59,13 @@ static double clampd(double v, double lo, double hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-void globeview_init(app_data *d, const globeview_hooks *hooks, const char *pack)
+void globeview_init(app_data *d, const globeview_hooks *hooks, const char *assets)
 {
+    char pack[1100], lines[1100], names[1100], cache[1100];
+    snprintf(pack, sizeof(pack), "%searth-day.pack", assets);
+    snprintf(lines, sizeof(lines), "%searth-lines.pack", assets);
+    snprintf(names, sizeof(names), "%searth-names.txt", assets);
+    snprintf(cache, sizeof(cache), "%scache/imagery/", PATHS.data);
     D = d;
     H = *hooks;
     cam.lat = config_get_int(&d->cfg, "globe", "lat_x100", 5200, -8500, 8500) / 100.0;
@@ -59,24 +74,44 @@ void globeview_init(app_data *d, const globeview_hooks *hooks, const char *pack)
                              (int)GLOBE_ALT_MAX);
     alt_target = cam.alt;
     auto_tune = config_get_int(&d->cfg, "globe", "auto_tune", 1, 0, 1);
+    show_lines = config_get_int(&d->cfg, "globe", "lines", 1, 0, 1);
+    show_names = config_get_int(&d->cfg, "globe", "names", 1, 0, 1);
     globe_dwell_init(&dwell);
-    if (earth_init(pack) != 0)
+    online = config_get_int(&d->cfg, "globe", "online_imagery", ONLINE_UNSET, ONLINE_UNSET, 1);
+    if (earth_init(pack, lines, cache) != 0)
         LOG("globe: could not start the renderer");
+    keep_mb = config_get_int(&d->cfg, "globe", "imagery_mb", 1024, 100, 100000);
+    tilenet_set_limit_mb(keep_mb);
+    earth_set_online(online == 1);
+    earth_show_lines(show_lines);
     earth_set_places(&d->lib);
+    maplabels_init(names);
+    maplabels_set_library(&d->lib);
 }
 
-void globeview_shutdown(void)
+void globeview_save_settings(void)
 {
     config_set_int(&D->cfg, "globe", "lat_x100", (int)lround(cam.lat * 100));
     config_set_int(&D->cfg, "globe", "lon_x100", (int)lround(cam.lon * 100));
     config_set_int(&D->cfg, "globe", "alt_km", (int)lround(cam.alt));
     config_set_int(&D->cfg, "globe", "auto_tune", auto_tune);
+    config_set_int(&D->cfg, "globe", "lines", show_lines);
+    config_set_int(&D->cfg, "globe", "names", show_names);
+    config_set_int(&D->cfg, "globe", "online_imagery", online);
+    config_set_int(&D->cfg, "globe", "imagery_mb", keep_mb);
+}
+
+void globeview_shutdown(void)
+{
+    globeview_save_settings();
+    maplabels_shutdown();
     earth_shutdown();
 }
 
 void globeview_library_changed(void)
 {
     earth_set_places(&D->lib);
+    maplabels_set_library(&D->lib);
     globe_dwell_init(&dwell);
     candidate = -1;
 }
@@ -89,6 +124,27 @@ int globeview_auto_tune(void)
 void globeview_set_auto_tune(int on)
 {
     auto_tune = on;
+}
+
+int globeview_lines(void)
+{
+    return show_lines;
+}
+
+void globeview_set_lines(int on)
+{
+    show_lines = on;
+    earth_show_lines(on);
+}
+
+int globeview_names(void)
+{
+    return show_names;
+}
+
+void globeview_set_names(int on)
+{
+    show_names = on;
 }
 
 void globeview_focus_place(int pl)
@@ -121,6 +177,36 @@ static void tune(int pl)
     H.play(D->lib.places[pl].stations[0]);
 }
 
+/* The user picked a place (a click on its dot, or Enter): plays it, and
+ * lists its stations if there is a choice. With a station held, only
+ * lists them. */
+static void pick(int pl)
+{
+    if (pl < 0)
+        return;
+    if (H.held()) {
+        placeview_show(pl);
+        return;
+    }
+    if (playing_place() == pl && !H.active())
+        H.play(H.playing()); /* stopped or failed here: start it again */
+    else
+        tune(pl);
+    if (D->lib.places[pl].n_stations > 1)
+        placeview_show(pl);
+    else
+        placeview_follow(pl);
+}
+
+void globeview_list_place(void)
+{
+    int pl = candidate >= 0 ? candidate : playing_place();
+    if (pl >= 0)
+        placeview_show(pl);
+    else
+        ui_window_show(placeview_window);
+}
+
 static void step_station(int pl, int dir)
 {
     const place *p;
@@ -134,6 +220,14 @@ static void step_station(int pl, int dir)
     k = cur < 0 ? 0 : (cur + dir + p->n_stations) % p->n_stations;
     H.play(p->stations[k]);
     globe_dwell_force(&dwell, pl);
+}
+
+/* The crosshair has rested on a place. */
+static void browse(int pl)
+{
+    if (!H.held())
+        tune(pl);
+    placeview_follow(pl);
 }
 
 /* Moves the camera so the grabbed point is under the pixel again. */
@@ -224,7 +318,7 @@ static void input(rect g, float s, unsigned id, double dt)
             vlat = vlon = 0;
             if (p >= 0) {
                 globeview_focus_place(p);
-                tune(p);
+                pick(p);
             }
         }
     }
@@ -252,7 +346,7 @@ static void input(rect g, float s, unsigned id, double dt)
         case SDLK_RETURN:
         case SDLK_KP_ENTER:
             if (candidate >= 0) {
-                tune(candidate);
+                pick(candidate);
                 globe_dwell_force(&dwell, candidate);
             }
             break;
@@ -286,6 +380,30 @@ static void crosshair(int cx, int cy, double progress)
     }
 }
 
+/* ---- downloaded imagery ---- */
+
+int globeview_online(void)
+{
+    return online == 1;
+}
+
+void globeview_set_online(int on)
+{
+    online = on != 0;
+    earth_set_online(online);
+}
+
+int globeview_keep_mb(void)
+{
+    return keep_mb;
+}
+
+void globeview_set_keep_mb(int mb)
+{
+    keep_mb = mb;
+    tilenet_set_limit_mb(mb);
+}
+
 /* Text over the globe, with a dark shadow so it reads on any imagery. */
 static void overlay_text(int x, int y, const char *s)
 {
@@ -297,7 +415,8 @@ static void panel(rect r, unsigned id)
 {
     int pl = candidate >= 0 ? candidate : playing_place(), si = H.playing();
     int x = r.x + 8, y = r.y + 6, right = r.x + r.w - 8;
-    char line[400];
+    int held = H.held(), active = H.active();
+    char line[700];
 
     draw_rect(r.x, r.y, r.w, r.h, UI_FACE);
     draw_rect(r.x, r.y, r.w, 1, UI_SHADOW);
@@ -311,6 +430,29 @@ static void panel(rect r, unsigned id)
     if (ui_tool_button(id ^ 0x23, ICON_GLOBE, right - 23, y + 8, 0, "Whole Earth (Home)"))
         alt_target = ALT_HOME;
     right -= 80;
+
+    /* Under the arrows: what to do with the station that's playing. */
+    {
+        int bx = right - 98, by = y + 23, web = si >= 0 && H.website(si, 0);
+        if (ui_tool_button_ex(id ^ 0x41, ICON_HOLD, bx, by, held, !active,
+                              held ? "Let go of the station (Ctrl+H)"
+                                   : "Hold this station while you browse others (Ctrl+H)"))
+            H.toggle_hold();
+        if (ui_tool_button_ex(id ^ 0x42, ICON_LOCATE, bx + 25, by, 0, playing_place() < 0,
+                              "Back to the station playing (Ctrl+B)"))
+            globeview_focus_place(playing_place());
+        if (ui_tool_button_ex(id ^ 0x43, ICON_WEB, bx + 50, by, 0, !web,
+                              web ? "Open the playing station's website"
+                                  : "No website known for the station playing"))
+            H.website(si, 1);
+        if (ui_tool_button_ex(id ^ 0x44, ICON_LIST, bx + 75, by, placeview_window->open, pl < 0,
+                              "Stations here")) {
+            if (placeview_window->open)
+                ui_window_close(placeview_window);
+            else
+                globeview_list_place();
+        }
+    }
 
     if (pl >= 0) {
         const place *p = &D->lib.places[pl];
@@ -329,32 +471,39 @@ static void panel(rect r, unsigned id)
         }
         /* Station n of N, with arrows to step through them. */
         if (p->n_stations > 1) {
-            if (ui_tool_button(id ^ 0x31, ICON_ARROW_LEFT, right - 96, y, 0, "Previous station"))
+            if (ui_tool_button_ex(id ^ 0x31, ICON_ARROW_LEFT, right - 96, y, 0, held,
+                                  held ? HELD_TIP : "Previous station"))
                 step_station(pl, -1);
             snprintf(line, sizeof(line), "%d / %d", idx >= 0 ? idx + 1 : 0, p->n_stations);
             draw_text(right - 73 + (50 - draw_text_width(UI_FONT, 0, line)) / 2, y + 15, UI_FONT,
                       0, UI_TEXT, line);
-            if (ui_tool_button(id ^ 0x32, ICON_ARROW_RIGHT, right - 23, y, 0, "Next station"))
+            if (ui_tool_button_ex(id ^ 0x32, ICON_ARROW_RIGHT, right - 23, y, 0, held,
+                                  held ? HELD_TIP : "Next station"))
                 step_station(pl, 1);
         } else {
             snprintf(line, sizeof(line), "1 station");
             draw_text(right - draw_text_width(UI_FONT, 0, line), y + 15, UI_FONT, 0, UI_GRAYTEXT,
                       line);
         }
-        y += 20;
+        y += 22;
         if (si >= 0 && D->lib.stations.items[si].place == pl)
-            snprintf(line, sizeof(line), "Playing: %s", D->lib.stations.items[si].name);
+            snprintf(line, sizeof(line), "%s: %s", !active ? "Stopped" : held ? "Playing (held)" : "Playing",
+                     D->lib.stations.items[si].name);
+        else if (held)
+            snprintf(line, sizeof(line), "%s", placeview_window->open
+                                                 ? "Pick a station from the list to change to it"
+                                                 : "Click the dot or press Enter to list its stations");
         else if (auto_tune)
             snprintf(line, sizeof(line), "Hold the crosshair here to listen, or press Enter");
         else
             snprintf(line, sizeof(line), "Press Enter or click the dot to listen");
-        draw_text_fit(x + 20, y + 12, right - x - 20, UI_FONT, 0,
-                      line[0] == 'P' ? (UI_FLAT ? UI_PAL.accent : COL(0, 0x60, 0)) : UI_GRAYTEXT,
+        draw_text_fit(x + 20, y + 12, right - x - 126, UI_FONT, 0,
+                      strncmp(line, "Playing", 7) == 0 ? (UI_FLAT ? UI_PAL.accent : COL(0, 0x60, 0)) : UI_GRAYTEXT,
                       line);
     } else {
         draw_text(x, y + 12, UI_FONT, 1, UI_TEXT, "Turn the globe to a place");
-        draw_text(x, y + 32, UI_FONT, 0, UI_GRAYTEXT,
-                  "Drag to turn, wheel to zoom, double-click to fly there.");
+        draw_text_fit(x, y + 34, right - x - 106, UI_FONT, 0, UI_GRAYTEXT,
+                      "Drag to turn, wheel to zoom, double-click to fly there.");
     }
 }
 
@@ -365,7 +514,7 @@ void globeview_draw(ui_window *w, rect c, void *ud)
     unsigned id = ui_id("globe");
     uint64_t now = SDL_GetTicks();
     double dt = last_ms ? (now - last_ms) / 1000.0 : 0;
-    char line[64];
+    char line[200];
     (void)w;
     (void)ud;
     if (dt > 0.1)
@@ -387,18 +536,39 @@ void globeview_draw(ui_window *w, rect c, void *ud)
     {
         int t = globe_dwell_update(&dwell, candidate, now / 1000.0, DWELL_S);
         if (t >= 0 && auto_tune && !dragging)
-            tune(t);
+            browse(t);
     }
     draw_underlay(g.x, g.y, g.w, g.h, underlay, NULL);
+    if (show_names)
+        maplabels_draw(&cam, g, px_w, px_h, candidate);
     crosshair(g.x + g.w / 2, g.y + g.h / 2,
-              auto_tune && candidate >= 0 && candidate != playing_place()
+              auto_tune && candidate >= 0 && candidate != playing_place() &&
+                      (!H.held() || placeview_window->open)
                   ? globe_dwell_progress(&dwell, now / 1000.0, DWELL_S) : 0);
     if (cam.alt >= 100)
         snprintf(line, sizeof(line), "Eye %s%.0f km", cam.alt >= 10000 ? "" : "", cam.alt);
     else
         snprintf(line, sizeof(line), "Eye %.1f km", cam.alt);
     overlay_text(g.x + g.w - 6 - draw_text_width(UI_FONT, 0, line), g.y + g.h - 6, line);
-    overlay_text(g.x + 6, g.y + g.h - 6, "Imagery: NASA Blue Marble");
+    overlay_text(g.x + 6, g.y + g.h - 6, show_names ? "Imagery: NASA Blue Marble. Map: Natural Earth, GeoNames"
+                                                     : "Imagery: NASA Blue Marble");
+    if (earth_shows_online()) {
+        /* EOX's wording, on two lines where one is too long. */
+        static const char by[] = "Close-up imagery: EOxCloudless https://cloudless.eox.at by EOX IT "
+                                 "Services GmbH";
+        static const char data[] = "(Contains modified Copernicus Sentinel data 2016 & 2017)";
+        snprintf(line, sizeof(line), "%s %s", by, data);
+        if (draw_text_width(UI_FONT, 0, line) < g.w - 12) {
+            overlay_text(g.x + 6, g.y + g.h - 20, line);
+        } else {
+            overlay_text(g.x + 6, g.y + g.h - 34, by);
+            overlay_text(g.x + 6, g.y + g.h - 20, data);
+        }
+    }
+    if (online == 1 && earth_wants_online() && tilenet_failing())
+        overlay_text(g.x + 6, g.y + 16, "Sharper images can't be downloaded at the moment");
+    if (online == ONLINE_UNSET && earth_wants_online())
+        overlay_text(g.x + 6, g.y + 16, "Sharper images can be downloaded: see File, Settings");
 
     panel((rect){ c.x, c.y + c.h - PANEL_H, c.w, PANEL_H }, id);
 }

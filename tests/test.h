@@ -19,6 +19,9 @@ extern int checks;
 
 void run_library_tests(void);
 void run_globe_tests(void);
+void run_placenames_tests(void);
+void run_stick_tests(void);
+void run_webtile_tests(void);
 void run_controls_tests(void);
 void run_stationfile_tests(void);
 void run_bidi_tests(void);

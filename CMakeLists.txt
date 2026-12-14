@@ -45,17 +45,20 @@ set(CORE_SOURCES
     core/library.c
     core/load_report.c
     core/media_demux.c
+    core/placenames.c
     core/playlist.c
     core/ring_buffer.c
     core/search.c
     core/station.c
     core/stations_file.c
+    core/stick.c
     core/stream_buffer.c
     core/stream_info.c
     core/strmap.c
     core/text.c
     core/track_info.c
     core/userlist.c
+    core/webtile.c
 )
 
 # The app (linux/). Libraries from tools/build_linux_deps.sh.
@@ -72,6 +75,9 @@ add_executable(ensoradio_test
     tests/test_main.c
     tests/test_library.c
     tests/test_globe.c
+    tests/test_placenames.c
+    tests/test_stick.c
+    tests/test_webtile.c
     tests/test_controls.c
     tests/test_stationfiles.c
     tests/test_bidi.c

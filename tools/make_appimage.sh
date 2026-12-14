@@ -12,8 +12,8 @@
 # sums GitHub publishes for them.
 #
 # Usage: tools/make_appimage.sh [--release]
-# Needs: cmake, ninja-build, curl, sha256sum; assets-build/earth-day.pack
-# (tools/make_earth.py) for the globe's imagery.
+# Needs: cmake, ninja-build, curl, sha256sum; in assets-build/, the globe's
+# imagery (tools/make_earth.py) and its lines and names (tools/make_map.py).
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -59,8 +59,10 @@ for lib in "$ROOT/third_party/linux/lib/libSDL3.a" "$ROOT/third_party/linux-stat
         exit 1
     fi
 done
-[ -f "$ROOT/assets-build/earth-day.pack" ] ||
-    echo "warning: assets-build/earth-day.pack is missing; the globe will be plain" >&2
+for f in earth-day.pack earth-lines.pack earth-names.txt; do
+    [ -f "$ROOT/assets-build/$f" ] ||
+        echo "warning: assets-build/$f is missing; the globe will be without it" >&2
+done
 
 echo "== building"
 mkdir -p "$BUILD"

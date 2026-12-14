@@ -213,3 +213,37 @@ void notes_display(const char *notes, char *out, size_t n)
         p += len;
     }
 }
+
+void notes_format(const char *notes, char *out, size_t n)
+{
+    static const char *const codecs[] = { "MP3", "AAC", "OGG", "OPUS", "FLAC", "HLS", "MP4" };
+    size_t i, len, rate, digits;
+    const char *p;
+
+    if (!n)
+        return;
+    out[0] = '\0';
+    while (*notes == ' ')
+        notes++;
+    len = strcspn(notes, " ");
+    for (i = 0; i < sizeof(codecs) / sizeof(codecs[0]); i++) {
+        size_t c = strlen(codecs[i]);
+        /* "AAC", "AAC+", "AAC/HLS", "AAC,H.264/HLS", but not "AACHEN" */
+        if (strncmp(notes, codecs[i], c) == 0 && (c == len || strchr("+/,", notes[c])))
+            break;
+    }
+    if (i == sizeof(codecs) / sizeof(codecs[0]) || len >= n)
+        return;
+    memcpy(out, notes, len);
+    out[len] = '\0';
+    p = notes + len;
+    while (*p == ' ')
+        p++;
+    rate = strcspn(p, " ");
+    digits = strspn(p, "0123456789");
+    if (digits && digits + 1 == rate && p[digits] == 'k' && len + 1 + rate < n) {
+        out[len] = ' ';
+        memcpy(out + len + 1, p, rate);
+        out[len + 1 + rate] = '\0';
+    }
+}
