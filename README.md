@@ -49,7 +49,9 @@ log from `~/.local/share/ensoradio/`.
   your IP address and which areas you view, and kept on your computer (1 GB
   at most, unless you change it).
 - The app opens maximised, and its inner windows keep to their sides when
-  you resize it. The Window menu turns either off.
+  you resize it. The Window menu or Settings turns either off.
+- Settings (File menu, or Ctrl+,) has the globe's options, the look, the
+  interface size and how the windows behave.
 - MP3, AAC and HE-AAC (v1 and v2), Ogg Vorbis, Opus and FLAC streams, and
   HLS streams (`.m3u8`, used by the BBC, Radio France and many others),
   unless they're encrypted. It works out the format from the stream
@@ -59,7 +61,8 @@ log from `~/.local/share/ensoradio/`.
   Website button (also Station, Open Website) when the station has one: a
   `web:https://...` word in the station's Notes, or the address the stream
   itself announces.
-- Works on KDE Plasma and GNOME, on Wayland and X11.
+- Made for KDE Plasma and GNOME, on Wayland and X11, but not yet tested on
+  GNOME.
 
 ## Screenshots
 
@@ -82,7 +85,8 @@ CC BY 4.0.
 ## Installing
 
 Download the latest `ensoradio-<version>-x86_64.AppImage` from the
-releases (0.9.2 and earlier have an older file name). It runs on
+[releases page](https://github.com/hiraethsystems/Enso-Radio-Linux/releases/latest)
+(268 MB for 0.9.3, most of it the globe's imagery). It runs on
 most distributions from 2024 on: it needs glibc 2.38 or later (Ubuntu
 24.04+, Fedora 39+, Debian 13+, Arch, openSUSE Tumbleweed).
 
@@ -193,8 +197,10 @@ stations, as with the script).
 
 ## Looks
 
-View, Look switches between the classic look and a flat one in your
-desktop's colours (your KDE colour scheme, or GNOME's light or dark style).
+View, Look (also in Settings) switches between the classic look and a flat
+one in your desktop's colours (your KDE colour scheme, or GNOME's light or
+dark style). You can also pick Breeze (KDE) or Adwaita (GNOME) directly.
+
 On KDE Plasma it runs through XWayland by default (SDL's choice there); to
 run it as a native Wayland app, start it with `SDL_VIDEO_DRIVER=wayland`.
 
@@ -221,8 +227,8 @@ The release number is MAJOR.MINOR.PATCH (`linux/VERSION`), and the build
 number for test builds (`linux/BUILD`) only goes up. The app, the log and
 test AppImages show both, e.g. "0.9.3 (build 55)" and
 `ensoradio-0.9.3-b55-x86_64.AppImage` (builds up to 47 have an older file
-name). Releases are tagged `linux-vX.Y.Z`
-and their AppImage is named without the build number
+name). Releases are tagged `linux-vX.Y.Z` and their AppImage is named
+without the build number
 (`tools/make_appimage.sh --release`). Linux 0.9.1 was released from the
 Vita repository (`hiraethsystems/Enso-Radio-Vita`), as `v0.9.1`.
 
@@ -281,7 +287,7 @@ reinstalling never touches your stations or favourites.
 unit tests that need only a C compiler and zlib:
 
 ```sh
-cmake -S . -B build-test -DDXG_APP=OFF && cmake --build build-test && ./build-test/ensoradio_test
+cmake -S . -B build-test -DENSO_APP=OFF && cmake --build build-test && ./build-test/ensoradio_test
 python3 -I tools/test_rb_to_stations.py
 ```
 
