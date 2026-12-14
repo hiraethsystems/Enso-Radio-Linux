@@ -541,7 +541,7 @@ void libview_random_place(void)
     if (p < 0)
         return;
     libview_show_place(p);
-    H.play(lib->places[p].stations[SDL_rand(lib->places[p].n_stations)]);
+    H.visit(lib->places[p].stations[SDL_rand(lib->places[p].n_stations)]);
 }
 
 static void run_search(void)
@@ -573,7 +573,7 @@ static void run_search(void)
 
 /* ---- the window ---- */
 
-static void open_popup(int si)
+void libview_station_menu(int si)
 {
     const station *s = st(si);
     popup_si = si;
@@ -583,9 +583,9 @@ static void open_popup(int si)
     ui_popup_menu_open(&popup, UI.mx, UI.my);
 }
 
-static void popup_command(int cmd)
+void libview_menu_poll(void)
 {
-    int si = popup_si;
+    int si = popup_si, cmd = ui_popup_menu();
     if (si < 0 || si >= D->lib.stations.count)
         return;
     switch (cmd) {
@@ -677,8 +677,7 @@ void libview_draw(ui_window *w, rect c, void *ud)
     }
     /* Right-click opens the station menu. */
     if (UI.pressed[1] && ui_hover(list_x, y + 19, list_w, body_h - 19) && lv.sel >= 0)
-        open_popup(rows[lv.sel]);
-    popup_command(ui_popup_menu());
+        libview_station_menu(rows[lv.sel]);
 
     /* Keyboard on the list. */
     if (UI.focus == lv.id && UI.key && lv.sel >= 0) {
@@ -687,7 +686,7 @@ void libview_draw(ui_window *w, rect c, void *ud)
             UI.key = 0;
         } else if (UI.key == SDLK_APPLICATION || (UI.key == SDLK_F10 && (UI.mods & SDL_KMOD_SHIFT))) {
             UI.mx = list_x + 40;
-            open_popup(rows[lv.sel]);
+            libview_station_menu(rows[lv.sel]);
             UI.key = 0;
         }
     }

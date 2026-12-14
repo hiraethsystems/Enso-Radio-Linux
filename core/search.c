@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "text.h"
+#include "track_info.h"
 
 #define MAX_WORDS 8
 
@@ -174,4 +175,41 @@ void search_result_free(search_result *r)
     free(r->places);
     free(r->stations);
     memset(r, 0, sizeof(*r));
+}
+
+int stations_filter(const library *lib, const int *in, int n, const char *text, int *out)
+{
+    query q;
+    int i, k, n_out = 0;
+
+    if (query_init(&q, text) != 0) {
+        query_free(&q);
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        const station *s = &lib->stations.items[in[i]];
+        char format[64], *genre;
+        if (!q.n) {
+            out[n_out++] = in[i];
+            continue;
+        }
+        notes_format(s->notes, format, sizeof(format));
+        for (k = 0; format[k]; k++)
+            if (format[k] >= 'A' && format[k] <= 'Z')
+                format[k] = (char)(format[k] + 32);
+        genre = text_fold(s->genre);
+        if (!genre) {
+            n_out = -1;
+            break;
+        }
+        for (k = 0; k < q.n; k++)
+            if (!strstr(s->sort_key, q.words[k]) && !strstr(genre, q.words[k]) &&
+                !strstr(format, q.words[k]))
+                break;
+        free(genre);
+        if (k == q.n)
+            out[n_out++] = in[i];
+    }
+    query_free(&q);
+    return n_out;
 }

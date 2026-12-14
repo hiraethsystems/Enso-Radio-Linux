@@ -10,6 +10,9 @@
 typedef struct {
     /* Plays station `si` of the library. */
     void (*play)(int si);
+    /* Goes to a station that came up by chance (Random Place): plays it,
+     * unless another is held. */
+    void (*visit)(int si);
     /* The station playing now, or -1. */
     int (*playing)(void);
     /* A short message for the status bar. */
@@ -39,6 +42,10 @@ void libview_place(int si);
 void libview_add_by_address(void);
 void libview_random_place(void);
 void libview_copy_address(int si);
+/* Opens the right-click menu for a station at the mouse. The menu is run
+ * by libview_menu_poll(), once a frame after the windows are drawn. */
+void libview_station_menu(int si);
+void libview_menu_poll(void);
 /* Selects a place in the tree (opening its country) and lists it. */
 void libview_show_place(int place);
 

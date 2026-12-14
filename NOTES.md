@@ -2237,7 +2237,7 @@ here).
 
 **Plan agreed with the owner (2026-12-14):** 1, globe detail (this build);
 2, a station list for a dot, holding the current station while browsing, and
-a website button; 3 (undecided), imagery for very close zoom, which would
+a website button; 3 (done in build 54), imagery for very close zoom, which would
 need an optional download or online tiles.
 
 - **Imagery at the source's full detail:** `tools/make_earth.py` now cuts
@@ -2275,9 +2275,94 @@ Pacific and Wales. About 1 ms a frame at 2560x1440 on the owner's RTX 4060
 
 **Known issues**
 
-- Below about 50 km the imagery is still only a blur: that is milestone 3.
+- Below about 50 km the imagery is still only a blur: milestone 3 (build 54) adds downloaded images.
 - A dot sits at its first station's coordinates, which can be well away
   from the town: Cardiff's is about 20 km west. The names make that visible.
 - Not checked: integrated or older graphics, where the lines (up to about
   300,000 pieces in view) may cost more; how names look while moving, since
   only still pictures were taken.
+
+## Holding a station and Stations Here, milestone 2 (build 52, 2026-12-14)
+
+- **Stations Here** (`linux/place_view.c`): a window with every station at one
+  place: name, genre, format, and a filter that looks in all three
+  (`stations_filter` in `core/search.c`, `notes_format` in
+  `core/track_info.c`). One click plays; with the keyboard, arrows only move
+  and Enter plays. It opens when a dot with more than one station is clicked,
+  and while open it follows the place the crosshair rests on. Right-click gives
+  the same menu as the Stations window.
+- **Hold** (pin button on the toolbar, the globe's panel and in Now Playing,
+  Ctrl+H): while held, nothing done on the globe changes the station. Clicking
+  a dot or Random Place lists the place instead, and Previous/Next are off.
+  Picking a station from a list, or playing an address, still changes it, and
+  the new one is then held. Stop lets go. A held station that fails stays
+  held, so browsing doesn't start another by surprise. Not kept between runs.
+- **Back to the playing station** (Ctrl+B, the sight button, Show on Globe).
+- **Website** is a real button in Now Playing and on the globe's panel, for
+  the station playing. Typed addresses that aren't in the list use the website
+  the stream itself announces, if any.
+- Clicking the dot of a stopped station starts it again; before, nothing
+  happened.
+
+**Checked here:** unit tests (4,803 checks); scripted sessions against a local
+test stream under the address and undefined-behaviour sanitizers: play, hold,
+browse, pick, filter, reload, stop, and Random Place five times under Hold
+(the server saw no extra connection). Classic and Breeze looks. Not checked:
+Adwaita, real stations, and opening a browser from the new buttons.
+
+## Windows that keep to their sides, and opening maximised (build 53, 2026-12-14)
+
+- **Stick to Sides** (Window menu, on by default, `[ui] stick_windows`): when
+  the main window changes size, the windows inside move with it
+  (`core/stick.c`, `ui_windows_stick` in `linux/ui.c`). A window nobody has
+  moved follows the app's own layout, worked out again for the new size. One
+  that has been moved or sized keeps its distance to the side it is nearer,
+  or stretches if it covers at least half the main window from one half to
+  the other. Left-right and top-bottom are separate. Places are worked out
+  from where the window was last put, so small and large again restores them.
+  Off, windows stay where they are, as before.
+- **Open Maximised** (Window menu, on by default, `[ui] start_maximized`).
+  `--size W H` on the command line opens at that size instead.
+- Window places still aren't kept between runs.
+
+**Checked here:** unit tests (4,826 checks); resizing, dragging and starting
+maximised under KWin (X11) on a virtual screen, with the sanitizers. Not
+checked: GNOME, and Wayland without XWayland.
+
+## Sharper imagery and Settings, milestone 3 (build 54, 2026-12-14)
+
+- **Source (owner's decision, 2026-12-14): EOxCloudless 2016** by EOX, from
+  Sentinel-2, about 10 m a pixel, downloaded from EOX's public tile server
+  (tiles.maps.eox.at, layer `s2cloudless`) for the area in view. Not bundled.
+  EOX's licence page puts the 2016 images under CC BY 4.0 and invites apps to
+  use the server directly with attribution; 2018 and later are non-commercial
+  only, so **don't switch to a newer year** without looking at that again. The
+  credit is shown on the globe whenever the images are, and in About with a
+  link to EOX::Maps, which they ask for.
+- **Off until turned on in Settings** (owner's choice, instead of a one-time
+  question). The globe shows a one-line hint until Settings has been opened
+  and closed once.
+- **How:** the server's 256 px tiles are on the same grid as ours, one level
+  down, so four make one of our 512 px tiles (`core/webtile.c`). Levels 7-12
+  come from the server, 0-6 from the pack. `linux/tilenet.c` downloads on one
+  thread, and keeps tiles in `cache/imagery/` in the data folder, 1 GB by
+  default, the longest unseen deleted first. Kept images are used offline.
+- **Pacing:** the server refused us twice (403) during heavy testing, so: at
+  most 4 tiles at a time, 120 in a burst and then 6 a second, coarse ones
+  first and from the middle of the view outwards. After a failure it
+  is left alone for 5 s, doubling to 5 minutes. Its real limit isn't
+  published.
+- **Colours:** matched in the shader to the pack's, averaged over about 10 km
+  (the Sahara is over-exposed in the source). In wide views the pack's sea is
+  shown where both pictures have water, fading to the real one between 75 and
+  15 km up. Where the server has no picture (open ocean, Antarctica) it sends
+  a tiny PNG, and the pack shows through.
+- **Precision:** tiles from level 7 are placed relative to their own corner in
+  the shader; single precision over the whole Earth is metres out.
+- **Settings** (File menu, Ctrl+,): Globe (sharper images, map lines, place
+  names, auto-play) and Appearance (look, interface size, fonts, maximised,
+  stick to sides, toolbar, status bar). All take effect at once. The menu
+  items stay.
+
+**Known:** patches of haze and cloud, and muddy coastal water, are in the
+source pictures.

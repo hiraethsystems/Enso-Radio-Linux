@@ -27,4 +27,8 @@ int notes_web(const char *notes, char *url, size_t n);
  * ("MP3 128k"). */
 void notes_display(const char *notes, char *out, size_t n);
 
+/* The stream's format from notes as the list tools write them: "MP3 128k",
+ * or "MP3" when the bitrate isn't known ("MP3 ?k"). "" for other notes. */
+void notes_format(const char *notes, char *out, size_t n);
+
 #endif

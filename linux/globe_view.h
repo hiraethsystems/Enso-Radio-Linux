@@ -10,6 +10,14 @@
 typedef struct {
     void (*play)(int si);
     int (*playing)(void);
+    /* Something is on (connecting and reconnecting included), and the user
+     * wants to keep it while browsing: the globe then never changes the
+     * station, it only lists places. */
+    int (*active)(void);
+    int (*held)(void);
+    void (*toggle_hold)(void);
+    /* Opens a station's website, or with open = 0 only says if it has one. */
+    int (*website)(int si, int open);
 } globeview_hooks;
 
 /* Needs a current GL context. `assets` is the folder (ending in a
@@ -19,6 +27,17 @@ void globeview_shutdown(void);
 void globeview_library_changed(void);
 /* Turns the globe to a place (smoothly), counting it as tuned. */
 void globeview_focus_place(int place);
+/* Opens the list of stations at the place under the crosshair, or else at
+ * the one playing. */
+void globeview_list_place(void);
+/* Sharper imagery, downloaded for close views (off until the user turns it
+ * on), and the disk space it may take. */
+int globeview_online(void);
+void globeview_set_online(int on);
+int globeview_keep_mb(void);
+void globeview_set_keep_mb(int mb);
+/* Puts the globe's settings in the config (not yet on disk). */
+void globeview_save_settings(void);
 /* Window contents. */
 void globeview_draw(ui_window *w, rect client, void *ud);
 /* Settings: auto-tune on/off, and the camera to save. */

@@ -186,6 +186,8 @@ int main(int argc, char **argv)
     run_library_tests();
     run_globe_tests();
     run_placenames_tests();
+    run_stick_tests();
+    run_webtile_tests();
     run_controls_tests();
     run_stationfile_tests();
     run_bidi_tests();

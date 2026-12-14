@@ -66,6 +66,8 @@ add_executable(ensoradio_linux
     linux/main.c
     linux/maplabels.c
     linux/maplines.c
+    linux/place_view.c
+    linux/tilenet.c
     linux/player.c
     linux/theme.c
     linux/ui.c

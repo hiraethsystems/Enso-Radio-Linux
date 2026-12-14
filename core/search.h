@@ -26,4 +26,10 @@ typedef struct {
 int library_search(const library *lib, const char *query, int max, search_result *out);
 void search_result_free(search_result *r);
 
+/* The stations of in[0..n) that contain every word of the query in their
+ * name, genre or format ("jazz mp3"), in the same order; all of them if
+ * the query is blank. `out` has room for n. Returns how many, or -1 if
+ * out of memory. */
+int stations_filter(const library *lib, const int *in, int n, const char *query, int *out);
+
 #endif

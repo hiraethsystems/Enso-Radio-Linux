@@ -20,6 +20,7 @@
 
 #include "draw.h"
 #include "theme.h"
+#include "stick.h"
 
 /* ---- colours: the look's palette (theme.h); Classic is the standard 9x
  * scheme ---- */
@@ -87,6 +88,7 @@ typedef enum {
     ICON_PLAY, ICON_STOP, ICON_STAR, ICON_GLOBE, ICON_LIST, ICON_SETTINGS,
     ICON_FOLDER, ICON_FOLDER_OPEN, ICON_RADIO, ICON_SPEAKER, ICON_SPEAKER_MUTE,
     ICON_FIND, ICON_TOWN, ICON_STAR_SMALL, ICON_REPORT,
+    ICON_HOLD, ICON_WEB, ICON_LOCATE,
     ICON_COUNT
 } icon_id;
 
@@ -129,6 +131,11 @@ struct ui_window {
     int keep_on_close;
     unsigned id;
     int z;
+    /* Where the app's own layout puts it in the current workspace, if
+     * has_home (see core/stick.h), and how it keeps to its side. */
+    rect home;
+    int has_home;
+    stick_axis stick_x, stick_y;
 };
 
 /* ---- the context ---- */
@@ -218,6 +225,9 @@ ui_window *ui_window_new(const char *title, icon_id ic, int x, int y, int w, int
                          unsigned flags, ui_draw_fn draw, void *ud);
 void ui_window_show(ui_window *w);       /* opens, raises and activates */
 void ui_window_close(ui_window *w);
+/* Once a frame, after UI.workspace is set: moves the windows along when the
+ * workspace has changed size (on = 0: leaves them where they are). */
+void ui_windows_stick(int on);
 void ui_window_center(ui_window *w);
 /* Draws every open window in z order and handles moving, sizing and the
  * title bar buttons. Call between ui_begin() and ui_end(). */
@@ -267,6 +277,8 @@ int ui_button_ex(unsigned id, const char *label, int x, int y, int w, int h, int
                  int disabled);
 /* Flat toolbar button with an icon; raised under the mouse. */
 int ui_tool_button(unsigned id, icon_id ic, int x, int y, int pushed, const char *tip);
+int ui_tool_button_ex(unsigned id, icon_id ic, int x, int y, int pushed, int disabled,
+                      const char *tip);
 int ui_checkbox(const char *label, int x, int y, int *value);
 int ui_radio(const char *label, int x, int y, int *value, int this_value);
 void ui_group(const char *label, int x, int y, int w, int h);
@@ -310,7 +322,9 @@ typedef struct {
     void *ud;
 } ui_listview;
 
-enum { LV_SELECTED = 1, LV_ACTIVATED = 2, LV_SORTED = 4 };
+/* CLICKED: the left button went down on a row (ACTIVATED is a double-click
+ * or Enter). */
+enum { LV_SELECTED = 1, LV_ACTIVATED = 2, LV_SORTED = 4, LV_CLICKED = 8 };
 /* Returns LV_* flags for what happened this frame. */
 int ui_list(ui_listview *lv, int x, int y, int w, int h);
 void ui_list_ensure_visible(ui_listview *lv, int row, int visible_rows);

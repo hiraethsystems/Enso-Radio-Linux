@@ -13,7 +13,8 @@
  *                                 down X Y, up X Y, key NAME (an SDL key name,
  *                                 "alt+f" style modifiers), type TEXT,
  *                                 wheel X Y CLICKS,
- *                                 wait N, shot FILE,
+ *                                 resize W H, wait N (frames), sleep N
+ *                                 (seconds), shot FILE,
  *                                 quit. Coordinates are window points.
  *   --download-list [--codecs LIST] [--hls] [--max N] [--countries LIST]
  *                   [--without-coords] [--refresh]
@@ -273,6 +274,11 @@ static void push_key(const char *spec)
 static int script_step(SDL_Window *win, char **cursor, int *wait)
 {
     char step[256];
+    static Uint64 sleep_until;
+    if (SDL_GetTicks() < sleep_until) {
+        SDL_Delay(10);
+        return 1;
+    }
     while (**cursor) {
         char *end = strchr(*cursor, ';');
         size_t n = end ? (size_t)(end - *cursor) : strlen(*cursor);
@@ -341,6 +347,12 @@ static int script_step(SDL_Window *win, char **cursor, int *wait)
             e.wheel.mouse_x = x;
             e.wheel.mouse_y = y;
             SDL_PushEvent(&e);
+        } else if (sscanf(step, " resize %f %f", &x, &y) == 2) {
+            SDL_RestoreWindow(win);
+            SDL_SetWindowSize(win, (int)x, (int)y);
+        } else if (sscanf(step, " sleep %f", &x) == 1) {
+            sleep_until = SDL_GetTicks() + (Uint64)(x * 1000);
+            return 1;
         } else if (sscanf(step, " wait %f", &x) == 1) {
             *wait = (int)x;
             return 1;
@@ -355,7 +367,7 @@ static int script_step(SDL_Window *win, char **cursor, int *wait)
 }
 
 static int run_window(const char *data, const char *shot, int frames, int start_w, int start_h,
-                      char *script)
+                      int maximize, char *script)
 {
     int script_wait = 0;
     SDL_Window *win;
@@ -432,7 +444,11 @@ static int run_window(const char *data, const char *shot, int frames, int start_
         return 1;
     }
     SDL_free(assets);
+    /* A size given on the command line is wanted as it is. */
+    if (maximize < 0 ? app_start_maximized() : maximize)
+        SDL_MaximizeWindow(win);
     SDL_ShowWindow(win);
+    SDL_SyncWindow(win); /* so the first frame already has the right size */
 
     for (;;) {
         SDL_Event e;
@@ -459,7 +475,7 @@ int main(int argc, char **argv)
     char *script = NULL;
     int seconds = 0, verbose = 0, frames = 30, start_w = WIN_W, start_h = WIN_H, i, rc;
     char *dir;
-    int download = 0, refresh = 0;
+    int download = 0, refresh = 0, maximize = -1; /* -1: as set in the app */
     rb_options ro;
 
     rb_options_default(&ro);
@@ -499,6 +515,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--size") == 0 && i + 2 < argc) {
             start_w = atoi(argv[++i]);
             start_h = atoi(argv[++i]);
+            maximize = 0;
         }
     }
 
@@ -532,7 +549,7 @@ int main(int argc, char **argv)
     } else if (seconds > 0 && url)
         rc = run_headless(url, seconds);
     else
-        rc = run_window(dir, shot, frames, start_w, start_h, script);
+        rc = run_window(dir, shot, frames, start_w, start_h, maximize, script);
 
     player_shutdown();
     curl_global_cleanup();

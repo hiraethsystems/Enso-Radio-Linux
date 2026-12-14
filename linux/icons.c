@@ -384,6 +384,63 @@ static const char *C_TOWN[] = {
     "................",
     "................",
 };
+/* A map pin: the station is held. */
+static const char *C_HOLD[] = {
+    "................",
+    ".........kk.....",
+    "........krrk....",
+    "........krwrk...",
+    ".......krrrwrk..",
+    "....kkkrrrrrrrk.",
+    "...krrrrrrrrrk..",
+    "....kmrrrrrkk...",
+    ".....kmrrrrk....",
+    "......kmrrrk....",
+    ".....kkkmrrk....",
+    "....kgk.kmk.....",
+    "...kgk...k......",
+    "..kgk...........",
+    ".kkk............",
+    "................",
+};
+/* A browser window with a pointer. */
+static const char *C_WEB[] = {
+    "................",
+    "kkkkkkkkkkkkkkk.",
+    "kbbbbbbbbbbblrk.",
+    "kkkkkkkkkkkkkkk.",
+    "kwwwwwwwwwwwwwk.",
+    "kwtttwgggggggwk.",
+    "kwtctwwwwwwwwwk.",
+    "kwtttwggggggwwk.",
+    "kwwwwwwkwwwwwwk.",
+    "kwggggwkkwwwwwk.",
+    "kwwwwwwkwkwwwwk.",
+    "kkkkkkkkwwkkkkk.",
+    ".......kwwwk....",
+    ".......kwkwwk...",
+    ".......kk.kwk...",
+    "...........k....",
+};
+/* A sight: turn the globe to the station that's playing. */
+static const char *C_LOCATE[] = {
+    "................",
+    ".......kk.......",
+    ".......kk.......",
+    ".....kkkkkk.....",
+    "....kwwkkwwk....",
+    "...kwwwwwwwwk...",
+    "...kwwwrrwwwk...",
+    ".kkkkwrrrrwkkkk.",
+    ".kkkkwrrrrwkkkk.",
+    "...kwwwrrwwwk...",
+    "...kwwwwwwwwk...",
+    "....kwwkkwwk....",
+    ".....kkkkkk.....",
+    ".......kk.......",
+    ".......kk.......",
+    "................",
+};
 static const char *C_STAR_SMALL[] = {
     "................",
     "................",
@@ -650,6 +707,9 @@ int icons_init(void)
     ok |= add_grid(ICON_TOWN, C_TOWN, ROWS(C_TOWN), 0);
     ok |= add_grid(ICON_STAR_SMALL, C_STAR_SMALL, ROWS(C_STAR_SMALL), 0);
     ok |= add_grid(ICON_REPORT, C_REPORT, ROWS(C_REPORT), 0);
+    ok |= add_grid(ICON_HOLD, C_HOLD, ROWS(C_HOLD), 0);
+    ok |= add_grid(ICON_WEB, C_WEB, ROWS(C_WEB), 0);
+    ok |= add_grid(ICON_LOCATE, C_LOCATE, ROWS(C_LOCATE), 0);
 
     gear_icon();
     ok |= draw_atlas_add(buf, 16, 16, &regions[ICON_SETTINGS]);

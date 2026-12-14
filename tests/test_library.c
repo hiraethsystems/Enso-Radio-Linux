@@ -379,6 +379,21 @@ static void test_search(void)
     CHECK(library_search(&lib, "berlin germany", 50, &sr) == 0 && sr.n_places == 1);
     CHECK(sr.n_stations == 0); /* station names only: "Smooth Jazz Berlin" lacks "germany" */
     search_result_free(&sr);
+    {
+        int all[6], got[6], i;
+        for (i = 0; i < 6; i++)
+            all[i] = i;
+        station_set(&lib.stations.items[1].genre, "Swing, Caf\xC3\xA9");
+        station_set(&lib.stations.items[1].notes, "AAC 64k rb:x");
+        CHECK(stations_filter(&lib, all, 6, "", got) == 6 && got[5] == 5);
+        CHECK(stations_filter(&lib, all, 6, "  ", got) == 6);
+        CHECK(stations_filter(&lib, all, 6, "JAZZ", got) == 3);
+        CHECK(got[0] == 1 && got[1] == 2 && got[2] == 3);
+        /* Words can match in different fields: name, genre, format. */
+        CHECK(stations_filter(&lib, all, 6, "jazz cafe aac", got) == 1 && got[0] == 1);
+        CHECK(stations_filter(&lib, all, 6, "jazz flac", got) == 0);
+        CHECK(stations_filter(&lib, all, 0, "jazz", got) == 0);
+    }
     CHECK(library_search(&lib, "berlin nowhere", 50, &sr) == 0);
     CHECK(sr.n_places == 0 && sr.n_stations == 0);
     search_result_free(&sr);

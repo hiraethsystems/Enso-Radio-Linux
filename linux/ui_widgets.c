@@ -199,8 +199,20 @@ int ui_button_ex(unsigned id, const char *label, int x, int y, int w, int h, int
 
 int ui_tool_button(unsigned id, icon_id ic, int x, int y, int pushed_state, const char *tip)
 {
+    return ui_tool_button_ex(id, ic, x, y, pushed_state, 0, tip);
+}
+
+int ui_tool_button_ex(unsigned id, icon_id ic, int x, int y, int pushed_state, int disabled,
+                      const char *tip)
+{
     int w = 23, h = 22, over = ui_hover(x, y, w, h), down, clicked = 0;
     const atlas_region *r = icon(ic);
+    if (disabled) {
+        if (over && tip)
+            ui_tooltip(id, tip);
+        ui_icon_disabled(ic, x + (w - r->w) / 2, y + (h - r->h) / 2);
+        return 0;
+    }
     if (over && UI.pressed[0])
         UI.active = id;
     down = UI.active == id && over && UI.down[0];
@@ -1184,6 +1196,8 @@ int ui_list(ui_listview *lv, int x, int y, int w, int h)
                 if (lv->sel != row)
                     result |= LV_SELECTED;
                 lv->sel = row;
+                if (UI.pressed[0])
+                    result |= LV_CLICKED;
                 if (UI.dbl && UI.pressed[0])
                     result |= LV_ACTIVATED;
             }
