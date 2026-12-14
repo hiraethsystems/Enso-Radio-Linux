@@ -1,4 +1,4 @@
-# Ensō Radio default station list, shipped with Ensō Radio for Linux 0.9.2.
+# Ensō Radio default station list, shipped with Ensō Radio for Linux 0.9.3.
 # Correct as of 2026-11-22. Stations come and go: any that are dead or wrong are
 # yours to edit, delete or replace. This file is yours; the app never
 # overwrites it. Delete it to get the default list back on the next start.

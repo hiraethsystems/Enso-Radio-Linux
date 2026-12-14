@@ -33,7 +33,7 @@ station list" below).
 
 ## Status
 
-**Beta (0.9.2).** Tested on Debian 13 with KDE Plasma 6; reports from
+**Beta (0.9.3).** Tested on Debian 13 with KDE Plasma 6; reports from
 other distributions and desktops are welcome as GitHub issues, with the
 log from `~/.local/share/ensoradio/`.
 
@@ -192,7 +192,8 @@ All in `~/.local/share/ensoradio/`, created on first run if missing.
   "Unplaced" until you give them a place in the app.
 - `favourites.txt`, `recent.txt`: managed by the app (URLs, one per line).
 - `config.ini`: settings.
-- `cache/`: GeoNames and Natural Earth files for Download Station List.
+- `cache/`: GeoNames and Natural Earth files for Download Station List, and
+  in `cache/imagery/` the sharper satellite images, if you turned them on.
 - `log-<version>-b<build>.txt`: log of the last run of that build, and
   `...-previous.txt` for the run before it.
 
@@ -200,8 +201,9 @@ All in `~/.local/share/ensoradio/`, created on first run if missing.
 
 The release number is MAJOR.MINOR.PATCH (`linux/VERSION`), and the build
 number for test builds (`linux/BUILD`) only goes up. The app, the log and
-test AppImages show both, e.g. "0.9.2 (build 48)" and
-`ensoradio-0.9.2-b48-x86_64.AppImage` (builds up to 47 have an older file name). Releases are tagged `linux-vX.Y.Z`
+test AppImages show both, e.g. "0.9.3 (build 55)" and
+`ensoradio-0.9.3-b55-x86_64.AppImage` (builds up to 47 have an older file
+name). Releases are tagged `linux-vX.Y.Z`
 and their AppImage is named without the build number
 (`tools/make_appimage.sh --release`). Linux 0.9.1 was released from the
 Vita repository (`hiraethsystems/Enso-Radio-Vita`), as `v0.9.1`.

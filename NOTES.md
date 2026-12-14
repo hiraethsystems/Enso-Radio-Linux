@@ -2366,3 +2366,15 @@ checked: GNOME, and Wayland without XWayland.
 
 **Known:** patches of haze and cloud, and muddy coastal water, are in the
 source pictures.
+
+## Release Linux 0.9.3 (beta), 2026-12-14
+
+- **Owner's decision (2026-12-14):** release as 0.9.3, still a beta, tagged
+  `linux-v0.9.3`. It holds builds 48 to 54: the name Ensō Radio and the new
+  data folder, the new icon, globe detail, Stations Here, Hold, Website,
+  sticking windows, Settings and the optional sharper imagery. The owner
+  tested build 54 on their PC.
+- Build 55: build 54 plus the version, README and notes. The bundled list is
+  the same snapshot as in 0.9.2 (2026-11-22); only its header's version
+  changed.
+- The AppImage grew from 86 MB to about 268 MB: the globe's bundled imagery.
