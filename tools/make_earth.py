@@ -8,14 +8,14 @@ once into the cache folder and checked against the SHA-256 sums below.
 
 Output: earth-day.pack, a pyramid of 512 x 512 JPEG tiles in plate carree
 (equirectangular) layout. Level L is 2^(L+1) x 2^L tiles; tile (0, 0) is the
-north-west corner at 180 W, 90 N. Levels 0-5 go up to 32768 x 16384 px for
-the whole Earth, about 1.2 km per pixel at the equator.
+north-west corner at 180 W, 90 N. Levels 0-6 go up to 65536 x 32768 px for
+the whole Earth, about 600 m per pixel at the equator (the source is 464 m).
 
 Pack format (little-endian): tile data, then an index of
 (level u8, pad u8, x u16, y u16, pad u16, offset u64, size u32) per tile,
 then a footer: index offset u64, tile count u32, b"ENSO", version u32.
 
-Needs Pillow and about 1 GB of free memory.
+Needs Pillow and about 4 GB of free memory.
 
   python3 tools/make_earth.py --cache third_party/earth --out assets-build
 """
@@ -47,7 +47,7 @@ SHA256 = {
     "D2": "6883c2d0141b8165e0c336a3df7535bd494d56e75b0d1bce6d25719644237ea5",
 }
 TILE = 512
-MAX_LEVEL = 5            # 32768 px around the equator
+MAX_LEVEL = 6            # 65536 px around the equator
 QUALITY = 88
 
 
@@ -113,25 +113,26 @@ def main():
 
     # Each piece is a quarter of the width and half the height. At the top
     # level a piece is 2^MAX_LEVEL tiles square.
-    side_top = TILE << (MAX_LEVEL - 1)  # px per piece side at MAX_LEVEL: 8192 for 5
+    side_top = TILE << (MAX_LEVEL - 1)  # px per piece side at MAX_LEVEL: 16384 for 6
     per = side_top // TILE            # tiles per piece side at MAX_LEVEL
-    # The whole Earth one level down, assembled from the pieces.
-    canvas = Image.new("RGB", (4 * side_top // 2, 2 * side_top // 2))
+    # The whole Earth two levels down, assembled from the pieces (the level
+    # in between is cut from each piece, to keep the memory down).
+    canvas = Image.new("RGB", (4 * side_top // 4, 2 * side_top // 4))
 
     for n, piece in enumerate(PIECES):
         col, row = "ABCD".index(piece[0]), int(piece[1]) - 1
         print("piece %s (%d of 8)" % (piece, n + 1), flush=True)
         img = Image.open(paths[piece])
-        # Decode at half size straight from the JPEG (10800 px): enough for
-        # 8192 px and a fraction of the memory.
-        img.draft("RGB", (21600 // 2, 21600 // 2))
         img = img.convert("RGB").resize((side_top, side_top), Image.LANCZOS)
         cut(pack, MAX_LEVEL, img, col * per, row * per)
         small = img.resize((side_top // 2, side_top // 2), Image.LANCZOS)
-        canvas.paste(small, (col * side_top // 2, row * side_top // 2))
-        del img, small
+        del img
+        cut(pack, MAX_LEVEL - 1, small, col * per // 2, row * per // 2)
+        small = small.resize((side_top // 4, side_top // 4), Image.LANCZOS)
+        canvas.paste(small, (col * side_top // 4, row * side_top // 4))
+        del small
 
-    level = MAX_LEVEL - 1
+    level = MAX_LEVEL - 2
     while level >= 0:
         print("level", level, canvas.size, flush=True)
         cut(pack, level, canvas, 0, 0)

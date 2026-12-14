@@ -64,6 +64,8 @@ add_executable(ensoradio_linux
     linux/library_view.c
     linux/log.c
     linux/main.c
+    linux/maplabels.c
+    linux/maplines.c
     linux/player.c
     linux/theme.c
     linux/ui.c
@@ -108,16 +110,20 @@ add_custom_command(TARGET ensoradio_linux POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/linux/share/systems.hiraeth.ensoradio.png"
             "$<TARGET_FILE_DIR:ensoradio_linux>/icon.png")
-# The globe's imagery, built by tools/make_earth.py (not in git: 70 MB).
-if(EXISTS "${CMAKE_SOURCE_DIR}/assets-build/earth-day.pack")
-    add_custom_command(TARGET ensoradio_linux POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_SOURCE_DIR}/assets-build/earth-day.pack"
-                "$<TARGET_FILE_DIR:ensoradio_linux>/earth-day.pack")
-else()
-    message(WARNING "assets-build/earth-day.pack is missing: run tools/make_earth.py "
-                    "for the globe's imagery")
-endif()
+# The globe's imagery (tools/make_earth.py, 240 MB), and its map lines and
+# place names (tools/make_map.py). Not in git.
+set(ENSO_GLOBE_FILES earth-day.pack earth-lines.pack earth-names.txt)
+foreach(f ${ENSO_GLOBE_FILES})
+    if(EXISTS "${CMAKE_SOURCE_DIR}/assets-build/${f}")
+        add_custom_command(TARGET ensoradio_linux POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_SOURCE_DIR}/assets-build/${f}"
+                    "$<TARGET_FILE_DIR:ensoradio_linux>/${f}")
+    else()
+        message(WARNING "assets-build/${f} is missing: run tools/make_earth.py and "
+                        "tools/make_map.py for the globe's imagery, lines and names")
+    endif()
+endforeach()
 
 # Linux install layout (also the AppImage's): bin/ensoradio, the files it
 # reads in share/systems.hiraeth.ensoradio/ (found from bin/), and a
@@ -132,9 +138,11 @@ endforeach()
 install(FILES "${CMAKE_SOURCE_DIR}/assets/stations/linux/stations.txt" DESTINATION "${ENSO_SHARE}")
 install(FILES linux/share/systems.hiraeth.ensoradio.png DESTINATION "${ENSO_SHARE}"
         RENAME icon.png)
-if(EXISTS "${CMAKE_SOURCE_DIR}/assets-build/earth-day.pack")
-    install(FILES "${CMAKE_SOURCE_DIR}/assets-build/earth-day.pack" DESTINATION "${ENSO_SHARE}")
-endif()
+foreach(f ${ENSO_GLOBE_FILES})
+    if(EXISTS "${CMAKE_SOURCE_DIR}/assets-build/${f}")
+        install(FILES "${CMAKE_SOURCE_DIR}/assets-build/${f}" DESTINATION "${ENSO_SHARE}")
+    endif()
+endforeach()
 # The menu entry runs the program by its full path: desktops don't
 # always have ~/.local/bin on their PATH (Plasma on Debian doesn't).
 # Written at install time, so `cmake --install --prefix` is honoured.

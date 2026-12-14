@@ -10,6 +10,7 @@
 
 #include "gl.h"
 #include "log.h"
+#include "maplines.h"
 
 #define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
@@ -510,42 +511,6 @@ static const char *DOT_FS =
     "    frag = vec4(c * outer * v_col.a, outer * v_col.a);\n"
     "}\n";
 
-static GLuint build(const char *vs_src, const char *fs_src)
-{
-    GLuint vs = glCreateShader(GL_VERTEX_SHADER), fs = glCreateShader(GL_FRAGMENT_SHADER), p;
-    GLint ok = 0;
-    char log[1024];
-    glShaderSource(vs, 1, &vs_src, NULL);
-    glCompileShader(vs);
-    glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        glGetShaderInfoLog(vs, sizeof(log), NULL, log);
-        LOG("globe: vertex shader: %s", log);
-        return 0;
-    }
-    glShaderSource(fs, 1, &fs_src, NULL);
-    glCompileShader(fs);
-    glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        glGetShaderInfoLog(fs, sizeof(log), NULL, log);
-        LOG("globe: fragment shader: %s", log);
-        return 0;
-    }
-    p = glCreateProgram();
-    glAttachShader(p, vs);
-    glAttachShader(p, fs);
-    glLinkProgram(p);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        glGetProgramInfoLog(p, sizeof(log), NULL, log);
-        LOG("globe: link: %s", log);
-        return 0;
-    }
-    return p;
-}
-
 /* A grid of (segs+1)^2 vertices over the unit square, wound clockwise as
  * seen from outside the sphere. */
 static void make_grid(int k, int segs)
@@ -624,12 +589,19 @@ static int dot_cap;
 
 /* ---- setup ---- */
 
-int earth_init(const char *path)
+static int show_lines = 1;
+
+void earth_show_lines(int on)
+{
+    show_lines = on;
+}
+
+int earth_init(const char *path, const char *lines_path)
 {
     int i;
-    tile_prog = build(TILE_VS, TILE_FS);
-    atmo_prog = build(ATMO_VS, ATMO_FS);
-    dot_prog = build(DOT_VS, DOT_FS);
+    tile_prog = gl_build(TILE_VS, TILE_FS, "globe");
+    atmo_prog = gl_build(ATMO_VS, ATMO_FS, "globe");
+    dot_prog = gl_build(DOT_VS, DOT_FS, "globe");
     if (!tile_prog || !atmo_prog || !dot_prog)
         return -1;
     tu_vp = glGetUniformLocation(tile_prog, "vp");
@@ -663,6 +635,8 @@ int earth_init(const char *path)
         glEnableVertexAttribArray((GLuint)i);
     glBindVertexArray(0);
 
+    maplines_init(lines_path);
+
     if (open_pack(path) != 0) {
         LOG("globe: no imagery at %s; the globe will be plain", path);
         return 0;
@@ -692,6 +666,7 @@ void earth_shutdown(void)
     for (i = 0; i < CACHE_SLOTS; i++)
         if (slots[i].tex)
             glDeleteTextures(1, &slots[i].tex);
+    maplines_shutdown();
     free(entries);
     free(table);
     free(places);
@@ -733,6 +708,12 @@ static double box_angle(double lat0, double lat1, double lon0, double lon1)
     return acos(clamp(sin(cur_cam.lat * DEG) * sin(lat * DEG) +
                           cos(cur_cam.lat * DEG) * cos(lat * DEG) * cos(dl),
                       -1.0, 1.0));
+}
+
+/* Whether any of a lat/lon box can be on screen. */
+static int box_visible(double north, double south, double west, double east)
+{
+    return box_angle(north, south, west, east) <= vis_angle + 0.02;
 }
 
 static void select_tiles(int level, int x, int y)
@@ -932,6 +913,11 @@ void earth_render(const earth_camera *cam, int w, int h, float dot_scale, int ca
     draw_tiles(vp);
     glDisable(GL_CULL_FACE);
 
+    if (show_lines) {
+        maplines_view v = { vp, { cur_frame.pos.x, cur_frame.pos.y, cur_frame.pos.z }, w, h,
+                            cam->alt / cur_frame.focal, dot_scale, box_visible };
+        maplines_draw(&v);
+    }
     draw_dots(w, h, dot_scale, candidate, playing);
     glBindVertexArray(0);
 }

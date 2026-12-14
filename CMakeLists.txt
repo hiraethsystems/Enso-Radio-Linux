@@ -45,6 +45,7 @@ set(CORE_SOURCES
     core/library.c
     core/load_report.c
     core/media_demux.c
+    core/placenames.c
     core/playlist.c
     core/ring_buffer.c
     core/search.c
@@ -72,6 +73,7 @@ add_executable(ensoradio_test
     tests/test_main.c
     tests/test_library.c
     tests/test_globe.c
+    tests/test_placenames.c
     tests/test_controls.c
     tests/test_stationfiles.c
     tests/test_bidi.c

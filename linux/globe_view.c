@@ -12,6 +12,7 @@
  * crosshair for a moment. */
 #include "globe.h"
 #include "log.h"
+#include "maplabels.h"
 
 #define DWELL_S 0.8
 #define PANEL_H 50
@@ -31,6 +32,7 @@ static int press_x, press_y;
 static uint64_t last_ms;
 static globe_dwell dwell;
 static int candidate = -1, auto_tune = 1, started;
+static int show_lines = 1, show_names = 1;
 static int px_w, px_h; /* the globe's size in real pixels, last frame */
 
 static void underlay(int w, int h, void *ud);
@@ -49,8 +51,12 @@ static double clampd(double v, double lo, double hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-void globeview_init(app_data *d, const globeview_hooks *hooks, const char *pack)
+void globeview_init(app_data *d, const globeview_hooks *hooks, const char *assets)
 {
+    char pack[1100], lines[1100], names[1100];
+    snprintf(pack, sizeof(pack), "%searth-day.pack", assets);
+    snprintf(lines, sizeof(lines), "%searth-lines.pack", assets);
+    snprintf(names, sizeof(names), "%searth-names.txt", assets);
     D = d;
     H = *hooks;
     cam.lat = config_get_int(&d->cfg, "globe", "lat_x100", 5200, -8500, 8500) / 100.0;
@@ -59,10 +65,15 @@ void globeview_init(app_data *d, const globeview_hooks *hooks, const char *pack)
                              (int)GLOBE_ALT_MAX);
     alt_target = cam.alt;
     auto_tune = config_get_int(&d->cfg, "globe", "auto_tune", 1, 0, 1);
+    show_lines = config_get_int(&d->cfg, "globe", "lines", 1, 0, 1);
+    show_names = config_get_int(&d->cfg, "globe", "names", 1, 0, 1);
     globe_dwell_init(&dwell);
-    if (earth_init(pack) != 0)
+    if (earth_init(pack, lines) != 0)
         LOG("globe: could not start the renderer");
+    earth_show_lines(show_lines);
     earth_set_places(&d->lib);
+    maplabels_init(names);
+    maplabels_set_library(&d->lib);
 }
 
 void globeview_shutdown(void)
@@ -71,12 +82,16 @@ void globeview_shutdown(void)
     config_set_int(&D->cfg, "globe", "lon_x100", (int)lround(cam.lon * 100));
     config_set_int(&D->cfg, "globe", "alt_km", (int)lround(cam.alt));
     config_set_int(&D->cfg, "globe", "auto_tune", auto_tune);
+    config_set_int(&D->cfg, "globe", "lines", show_lines);
+    config_set_int(&D->cfg, "globe", "names", show_names);
+    maplabels_shutdown();
     earth_shutdown();
 }
 
 void globeview_library_changed(void)
 {
     earth_set_places(&D->lib);
+    maplabels_set_library(&D->lib);
     globe_dwell_init(&dwell);
     candidate = -1;
 }
@@ -89,6 +104,27 @@ int globeview_auto_tune(void)
 void globeview_set_auto_tune(int on)
 {
     auto_tune = on;
+}
+
+int globeview_lines(void)
+{
+    return show_lines;
+}
+
+void globeview_set_lines(int on)
+{
+    show_lines = on;
+    earth_show_lines(on);
+}
+
+int globeview_names(void)
+{
+    return show_names;
+}
+
+void globeview_set_names(int on)
+{
+    show_names = on;
 }
 
 void globeview_focus_place(int pl)
@@ -390,6 +426,8 @@ void globeview_draw(ui_window *w, rect c, void *ud)
             tune(t);
     }
     draw_underlay(g.x, g.y, g.w, g.h, underlay, NULL);
+    if (show_names)
+        maplabels_draw(&cam, g, px_w, px_h, candidate);
     crosshair(g.x + g.w / 2, g.y + g.h / 2,
               auto_tune && candidate >= 0 && candidate != playing_place()
                   ? globe_dwell_progress(&dwell, now / 1000.0, DWELL_S) : 0);
@@ -398,7 +436,8 @@ void globeview_draw(ui_window *w, rect c, void *ud)
     else
         snprintf(line, sizeof(line), "Eye %.1f km", cam.alt);
     overlay_text(g.x + g.w - 6 - draw_text_width(UI_FONT, 0, line), g.y + g.h - 6, line);
-    overlay_text(g.x + 6, g.y + g.h - 6, "Imagery: NASA Blue Marble");
+    overlay_text(g.x + 6, g.y + g.h - 6, show_names ? "Imagery: NASA Blue Marble. Map: Natural Earth, GeoNames"
+                                                     : "Imagery: NASA Blue Marble");
 
     panel((rect){ c.x, c.y + c.h - PANEL_H, c.w, PANEL_H }, id);
 }

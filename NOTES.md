@@ -2232,3 +2232,52 @@ here).
   the square.
 - Checked here: builds and starts; the build folder's `icon.png` is the
   new one. Not yet checked: how it looks in the KDE menu and task bar.
+
+## Globe detail, milestone 1 of the 2026-12-14 plan (build 51)
+
+**Plan agreed with the owner (2026-12-14):** 1, globe detail (this build);
+2, a station list for a dot, holding the current station while browsing, and
+a website button; 3 (undecided), imagery for very close zoom, which would
+need an optional download or online tiles.
+
+- **Imagery at the source's full detail:** `tools/make_earth.py` now cuts
+  levels 0-6 (65536 x 32768 px, about 600 m per pixel at the equator; the
+  source is 464 m), twice as sharp as before. `earth-day.pack` goes from 71
+  to 241 MB and the AppImage from 86 to 268 MB.
+- **Map lines** (`linux/maplines.c`, `earth-lines.pack`, 16.5 MB): coasts,
+  borders, lakes and rivers from Natural Earth 1:10m, drawn as smooth lines
+  of a fixed width on screen. Three levels of simplification, in lat/lon
+  pieces so only what is in view is drawn. Coasts, lakes and rivers fade out
+  when closer than about 100-200 km: there the data is coarser than the
+  imagery and visibly off it (the Severn estuary, for one).
+- **Names** (`core/placenames.c`, `linux/maplabels.c`, `earth-names.txt`,
+  5.9 MB): 242 countries and territories, and 162,000 towns from GeoNames,
+  bigger ones from further away, never overlapping. A town with stations is
+  named at its dot (same name within 40 km); one without gets a tiny mark.
+  The place under the crosshair is always named.
+- **Both files** come from `tools/make_map.py`. Either can be missing: the
+  globe then goes without. View, Map Lines and Place Names turn them off
+  (`[globe] lines`, `names` in `config.ini`).
+- **Borders follow the country rules in CLAUDE.md, not Natural Earth's
+  defaults:** no line between Crimea and the rest of Ukraine, a border
+  through the Kerch Strait, no Donbas lines; Gaza and the Occupied West Bank
+  named, with ordinary borders; the UK's nations named, with a thin line
+  between them. Choices made here that the owner hasn't ruled on: Northern
+  Cyprus and Somaliland aren't named (the station list doesn't have them);
+  Kosovo and Western Sahara are; other disputed borders and ceasefire lines
+  (Kashmir, Korea, Golan, Cyprus, Western Sahara and more) are dashed.
+
+**Checked here:** unit tests (4,787 checks); a scripted session (drag, zoom,
+reload, menus, 200% size) under the address and undefined-behaviour
+sanitizers; screenshots of Europe, Ukraine, Israel/Palestine, Korea, the
+Pacific and Wales. About 1 ms a frame at 2560x1440 on the owner's RTX 4060
+(drawn off screen), at every height.
+
+**Known issues**
+
+- Below about 50 km the imagery is still only a blur: that is milestone 3.
+- A dot sits at its first station's coordinates, which can be well away
+  from the town: Cardiff's is about 20 km west. The names make that visible.
+- Not checked: integrated or older graphics, where the lines (up to about
+  300,000 pieces in view) may cost more; how names look while moving, since
+  only still pictures were taken.

@@ -208,6 +208,7 @@ libraries below built first:
 tools/build_linux_deps.sh linux
 tools/build_linux_deps.sh linux-static
 python3 tools/make_earth.py --cache third_party/earth --out assets-build
+python3 tools/make_map.py --cache third_party --out assets-build
 tools/make_appimage.sh
 ```
 
@@ -228,13 +229,15 @@ sudo apt install cmake ninja-build meson curl libcurl4-openssl-dev libmpg123-dev
   libasound2-dev libdbus-1-dev libudev-dev
 ```
 
-Then build SDL3, the globe's imagery (a one-off download of NASA's Blue
-Marble, about 70 MB once built; needs Pillow) and the app, and install it
-for your user:
+Then build SDL3, the globe's imagery (a one-off 433 MB download of NASA's
+Blue Marble, about 240 MB once built; needs Pillow and 4 GB of free
+memory), its map lines and names (Natural Earth and GeoNames, about 40 MB
+to download) and the app, and install it for your user:
 
 ```sh
 tools/build_linux_deps.sh linux
 python3 tools/make_earth.py --cache third_party/earth --out assets-build
+python3 tools/make_map.py --cache third_party --out assets-build
 cmake -S . -B build-linux -G Ninja && cmake --build build-linux
 cmake --install build-linux --prefix ~/.local
 ```
@@ -299,7 +302,10 @@ header (the exact command is in `NOTES.md`).
   `tools/make_fonts.py`; all SIL Open Font License 1.1
   (`assets/fonts/OFL.txt`, `assets/fonts/OFL-Liberation.txt`).
 - Globe imagery from NASA Blue Marble: Next Generation (Reto Stöckli, NASA
-  Earth Observatory; public domain).
+  Earth Observatory; public domain). Its coastlines, borders, lakes,
+  rivers and country names come from Natural Earth (public domain), with
+  borders and names changed as described in `tools/make_map.py`; its town
+  names from GeoNames (geonames.org), licensed CC BY 4.0.
 - The bundled station list (`assets/stations/linux/stations.txt`), lists
   made with `tools/rb_to_stations.py` and lists the app downloads come
   from Radio Browser (radio-browser.info), whose API documentation says it

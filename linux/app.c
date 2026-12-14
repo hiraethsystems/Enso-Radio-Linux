@@ -34,7 +34,7 @@ enum {
     CMD_ADD, CMD_RELOAD, CMD_OPEN_FOLDER, CMD_REPORT, CMD_WEBSITE, CMD_DOWNLOAD,
     CMD_TOOLBAR, CMD_STATUSBAR, CMD_SMOOTH, CMD_SCALE_AUTO, CMD_ZOOM_IN, CMD_ZOOM_OUT,
     CMD_CASCADE, CMD_TILE, CMD_SHOW_STATIONS, CMD_SHOW_PLAYER, CMD_GALLERY, CMD_ABOUT,
-    CMD_SHOW_GLOBE, CMD_AUTO_TUNE, CMD_GLOBE_FILL,
+    CMD_SHOW_GLOBE, CMD_AUTO_TUNE, CMD_GLOBE_FILL, CMD_MAP_LINES, CMD_MAP_NAMES,
     CMD_LOOK_FIRST, /* CMD_LOOK_FIRST + a look_setting */
     CMD_LOOK_LAST = CMD_LOOK_FIRST + LOOK_SET_COUNT - 1,
     CMD_SCALE_FIRST /* CMD_SCALE_FIRST + i is SCALES[i]; keep last */
@@ -370,9 +370,10 @@ static void about_window(ui_window *w, rect c, void *ud)
                  "Licensed under the GNU GPL v3. The interface art is Ensō Radio's own, in "
                  "the style of Windows 9x; no Microsoft artwork, fonts or sounds are used. "
                  "Text in Liberation Sans and Noto (SIL Open Font License). The bundled "
-                 "station list comes from Radio Browser, with town names from GeoNames "
-                 "(CC BY 4.0). Globe imagery: NASA Blue Marble: Next Generation (Reto "
-                 "Stöckli, NASA Earth Observatory).");
+                 "station list comes from Radio Browser, with town names there and on the "
+                 "globe from GeoNames (CC BY 4.0). Globe imagery: NASA Blue Marble: Next "
+                 "Generation (Reto Stöckli, NASA Earth Observatory). Map lines and country "
+                 "names: Natural Earth.");
     draw_rect(c.x + 10, c.y + c.h - 44, c.w - 20, 1, UI_SHADOW);
     draw_rect(c.x + 10, c.y + c.h - 43, c.w - 20, 1, UI_HILIGHT);
     if (ui_button_ex(ui_id("OK"), "OK", c.x + c.w - 85, c.y + c.h - 33, 75, UI_BUTTON_H, 1, 0) ||
@@ -436,6 +437,8 @@ static ui_menu_item view_items[] = {
     { NULL, NULL, 0, MI_SEPARATOR, NULL },
     { "&Play Place Under Crosshair", NULL, CMD_AUTO_TUNE, 0, NULL },
     { "&Globe Fills Window", NULL, CMD_GLOBE_FILL, 0, NULL },
+    { "Map L&ines", NULL, CMD_MAP_LINES, 0, NULL },
+    { "Place &Names", NULL, CMD_MAP_NAMES, 0, NULL },
     { NULL, NULL, 0, MI_SEPARATOR, NULL },
     { "&Load Report...", NULL, CMD_REPORT, 0, NULL },
 };
@@ -453,7 +456,7 @@ static ui_menu_item help_items[] = {
     { "&About Ensō Radio", NULL, CMD_ABOUT, 0, NULL },
 };
 static ui_menu menus[] = {
-    { file_items, 6 }, { station_items, 10 }, { view_items, 11 }, { window_items, 6 },
+    { file_items, 6 }, { station_items, 10 }, { view_items, 13 }, { window_items, 6 },
     { help_items, 3 },
 };
 static const char *menu_labels[] = { "&File", "&Station", "&View", "&Window", "&Help" };
@@ -495,6 +498,8 @@ static void update_menu_checks(void)
             size_items[2 + i].flags |= MI_CHECKED;
     set_item_flags(&menus[2], CMD_AUTO_TUNE, globeview_auto_tune() ? MI_CHECKED : 0);
     set_item_flags(&menus[2], CMD_GLOBE_FILL, A.w_globe->maximized ? MI_CHECKED : 0);
+    set_item_flags(&menus[2], CMD_MAP_LINES, globeview_lines() ? MI_CHECKED : 0);
+    set_item_flags(&menus[2], CMD_MAP_NAMES, globeview_names() ? MI_CHECKED : 0);
     for (i = 0; i < look_menu.n; i++)
         if (look_items[i].command)
             look_items[i].flags = MI_RADIO | (look_items[i].command - CMD_LOOK_FIRST ==
@@ -578,6 +583,8 @@ static void command(int cmd)
     case CMD_GALLERY: ui_window_show(A.w_gallery); break;
     case CMD_SHOW_GLOBE: ui_window_show(A.w_globe); break;
     case CMD_AUTO_TUNE: globeview_set_auto_tune(!globeview_auto_tune()); break;
+    case CMD_MAP_LINES: globeview_set_lines(!globeview_lines()); break;
+    case CMD_MAP_NAMES: globeview_set_names(!globeview_names()); break;
     case CMD_GLOBE_FILL:
         A.w_globe->maximized = !A.w_globe->maximized;
         A.w_globe->minimized = 0;
@@ -650,7 +657,7 @@ int app_init(SDL_Window *win, const char *assets, const char *data)
                                 UIW_RESIZABLE, gallery_window, NULL);
     A.w_gallery->min_w = 450;
     A.w_gallery->min_h = 300;
-    A.w_about = ui_window_new("About Ensō Radio", ICON_APP16, 0, 0, 400, 290,
+    A.w_about = ui_window_new("About Ensō Radio", ICON_APP16, 0, 0, 400, 306,
                               UIW_DIALOG | UIW_MODAL, about_window, NULL);
     A.w_globe = ui_window_new("Globe", ICON_GLOBE, 8, 8, 640, 480,
                               UIW_RESIZABLE | UIW_BACKGROUND | UIW_NO_CLOSE, globeview_draw, NULL);
@@ -660,10 +667,8 @@ int app_init(SDL_Window *win, const char *assets, const char *data)
     libview_init(&A.d, &hooks);
     listdlg_init(reload_library, status);
     {
-        char pack[1100];
         globeview_hooks gh = { play_station, playing_station };
-        snprintf(pack, sizeof(pack), "%searth-day.pack", assets);
-        globeview_init(&A.d, &gh, pack);
+        globeview_init(&A.d, &gh, assets);
     }
     ui_window_show(A.w_stations);
     ui_window_show(A.w_player);

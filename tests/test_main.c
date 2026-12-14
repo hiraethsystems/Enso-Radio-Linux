@@ -185,6 +185,7 @@ int main(int argc, char **argv)
     test_sb_prebuffer_clamp();
     run_library_tests();
     run_globe_tests();
+    run_placenames_tests();
     run_controls_tests();
     run_stationfile_tests();
     run_bidi_tests();

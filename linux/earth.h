@@ -20,9 +20,12 @@ typedef struct {
 } earth_camera;
 
 /* Opens the imagery pack (may be missing: the globe is then plain blue)
- * and starts the loader threads. Needs a current GL context. */
-int earth_init(const char *pack_path);
+ * and the map lines (may be missing too), and starts the loader threads.
+ * Needs a current GL context. */
+int earth_init(const char *pack_path, const char *lines_path);
 void earth_shutdown(void);
+/* Coasts, borders, lakes and rivers drawn over the imagery, or not. */
+void earth_show_lines(int on);
 /* Takes the places' positions (call again after the library changes). */
 void earth_set_places(const library *lib);
 
