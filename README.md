@@ -10,7 +10,7 @@ This repository is the Linux desktop app. The two share a station-file
 format and began from the same code, but are developed and released
 separately.
 
-![The globe over Europe: orange dots for towns, light blue for Country-wide places](docs/screenshots/linux-globe.png)
+![The globe over Europe: orange dots for towns, light blue for Country-wide places](docs/screenshots/globe.jpg)
 
 **It comes with a station list, and the list is yours.** The AppImage
 includes about 51,000 stations from a snapshot of
@@ -60,6 +60,24 @@ log from `~/.local/share/ensoradio/`.
   `web:https://...` word in the station's Notes, or the address the stream
   itself announces.
 - Works on KDE Plasma and GNOME, on Wayland and X11.
+
+## Screenshots
+
+Every station in a town, with one of them on Hold while you look around:
+
+![Reykjavík on the globe, a list of its nine stations, and Now Playing with a station held](docs/screenshots/stations-here.jpg)
+
+Lisbon with the optional sharper satellite images turned on:
+
+![Lisbon and the Tagus from 22 km up, with streets and the bridge visible](docs/screenshots/close-up.jpg)
+
+Settings, in the flat look with a dark colour scheme:
+
+![The Settings window over New York, showing the sharper images switch and globe options](docs/screenshots/settings.jpg)
+
+The last two show [EOxCloudless](https://cloudless.eox.at) imagery by EOX IT
+Services GmbH (Contains modified Copernicus Sentinel data 2016 & 2017),
+CC BY 4.0.
 
 ## Installing
 
