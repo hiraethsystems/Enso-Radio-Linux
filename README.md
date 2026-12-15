@@ -4,9 +4,13 @@ A radio player and explorer in the spirit of spinning a globe and listening
 to what's on air somewhere else. Turn the globe, hold the crosshair on a
 place, and hear its stations.
 
+**There's also an Android version:** Ensō Radio for Android, in
+[hiraethsystems/Enso-Radio](https://github.com/hiraethsystems/Enso-Radio)
+([latest release](https://github.com/hiraethsystems/Enso-Radio/releases/latest)).
+
 Ensō Radio started on the PS Vita; the Vita app lives in its own repository,
 [hiraethsystems/Enso-Radio-Vita](https://github.com/hiraethsystems/Enso-Radio-Vita).
-This repository is the Linux desktop app. The two share a station-file
+This repository is the Linux desktop app. The apps share a station-file
 format and began from the same code, but are developed and released
 separately.
 
