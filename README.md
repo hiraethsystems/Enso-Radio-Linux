@@ -9,7 +9,7 @@ This repository is the Linux desktop app. Ensō Radio is also on Android, in
 ([latest release](https://github.com/hiraethsystems/Enso-Radio/releases/latest)),
 and it started on the PS Vita, in
 [hiraethsystems/Enso-Radio-Vita](https://github.com/hiraethsystems/Enso-Radio-Vita)
-(no longer developed). The apps share a station-file format and began from
+(its development is complete). The apps share a station-file format and began from
 the same code, but are developed and released separately.
 
 ![The globe over Europe: orange dots for towns, light blue for Country-wide places](docs/screenshots/globe.jpg)
